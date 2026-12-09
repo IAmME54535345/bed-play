@@ -1,0 +1,6 @@
+{
+  "name": "Skyforge Bed Wars",
+  "description": "Tactical 2.5D sky-island Bed Wars arena featuring custom kits, upgradable team forges, item shop, and rival AI champions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
