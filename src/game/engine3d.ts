@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   type ActorModelRig,
+  applyAvatarToActorRig,
+  applyAvatarToViewModel,
   createActorModelRig,
   createBedModel,
   createCloudCluster,
@@ -16,15 +18,24 @@ import {
   syncActorEquipmentVisuals,
 } from './assets3d';
 import { SoundEngine } from './audio';
+import { type AvatarConfig, loadAvatarConfig } from './avatar';
 import { classifyHeldItem, computeViewModelPose } from './items3d';
 import { BUILTIN_KITS } from './kits';
+import type {
+  MatchStartedPayload,
+  NetActorState,
+  OnlineTransport,
+  ServerToClientMsg,
+} from './netProtocol';
 import {
   BASE_Y,
   buildArenaMap,
   inBounds,
+  isVoxelOccluded,
   MAP_DEPTH,
   MAP_HEIGHT_Y,
   MAP_WIDTH,
+  parseVoxelKey,
   voxelKey,
 } from './map';
 import {
@@ -43,6 +54,7 @@ import {
   hasSupportBelowActor,
   isPointOverWalkableGround,
   placeVoxelAt,
+  stepActorRegeneration,
 } from './rules';
 import {
   addHotbarItem,
@@ -235,7 +247,18 @@ export class BedWarsEngine3D {
   private lastMouseY = 0;
   private draggingLook = false;
   private shopMode: 'none' | 'items' | 'upgrades' = 'none';
+  private localTeam: TeamId = 'red';
+  private localPlayerId = 'player';
+  private onlineNet: OnlineTransport | null = null;
+  private onlineRoomCode?: string;
+  private remoteInterp = new Map<
+    string,
+    { x: number; y: number; z: number; yaw: number; pitch: number; vx: number; vz: number }
+  >();
+  private remoteAvatars = new Map<string, AvatarConfig>();
+  private lastPoseSendMs = 0;
   private selectedKit: KitConfig = BUILTIN_KITS[0];
+  private playerAvatar: AvatarConfig = loadAvatarConfig();
 
   private activeMineKey: string | null = null;
   private activeMineProgress = 0;
@@ -245,6 +268,7 @@ export class BedWarsEngine3D {
   private lastStepCount = 0;
   private lastMineSoundAt = 0;
   private lastTntFuseAt = 0;
+  private lastRegenParticleAt = 0;
 
   private stats = {
     kills: 0,
@@ -293,10 +317,10 @@ export class BedWarsEngine3D {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const domEl = this.renderer.domElement;
     domEl.dataset.testid = 'bedwars-canvas';
@@ -320,6 +344,7 @@ export class BedWarsEngine3D {
     this.assets = createSharedAssets3D(this.renderer, this.isSoftwareGl);
 
     this.viewModel = createFirstPersonViewModel(this.assets);
+    applyAvatarToViewModel(this.viewModel, this.playerAvatar);
     this.camera.add(this.viewModel.root);
     this.viewModel.root.visible = false;
 
@@ -402,7 +427,12 @@ export class BedWarsEngine3D {
       const mat = this.assets.blockMats[kind];
       const mesh = new THREE.InstancedMesh(geo, mat, cap);
       mesh.frustumCulled = false;
-      mesh.castShadow = kind !== 'glass' && kind !== 'ladder';
+      mesh.castShadow =
+        kind !== 'glass' &&
+        kind !== 'ladder' &&
+        kind !== 'stone' &&
+        kind !== 'bedrock' &&
+        kind !== 'grass';
       mesh.receiveShadow = true;
       if (kind === 'wool' || kind === 'clay') {
         _color.setHex(0xffffff);
@@ -841,7 +871,17 @@ export class BedWarsEngine3D {
     this.pushHudSnapshot(true);
   }
 
+  public disconnectOnline(): void {
+    this.onlineNet = null;
+    this.onlineRoomCode = undefined;
+    this.localPlayerId = 'player';
+    this.localTeam = 'red';
+    this.remoteInterp.clear();
+    this.remoteAvatars.clear();
+  }
+
   public startMatch(kit: KitConfig): void {
+    this.disconnectOnline();
     this.selectedKit = kit;
     this.initArena(kit);
     this.phase = 'playing';
@@ -862,6 +902,140 @@ export class BedWarsEngine3D {
       3.4,
     );
     this.pushHudSnapshot(true);
+  }
+
+  public startOnlineMatch(
+    init: MatchStartedPayload,
+    net: OnlineTransport,
+    avatar: AvatarConfig,
+  ): void {
+    this.clearDynamicMeshes();
+    this.remoteInterp.clear();
+    this.remoteAvatars.clear();
+
+    this.onlineNet = net;
+    this.onlineRoomCode = init.roomCode;
+    this.localPlayerId = init.selfId;
+    this.localTeam = init.localTeam;
+    this.playerAvatar = { ...avatar };
+    applyAvatarToViewModel(this.viewModel, this.playerAvatar);
+
+    const arena = buildArenaMap();
+    this.voxels = arena.voxels;
+    this.teams = arena.teams;
+    this.generators = arena.generators;
+    this.drops = [];
+    this.projectiles = [];
+    this.tnts = [];
+    this.killFeed = [];
+    this.matchTime = 0;
+    this.bedsAutoBroken = false;
+    this.suddenDeathTimer = 0;
+    this.lastDiamondTier = 1;
+    this.lastEmeraldTier = 1;
+    this.hitstopTimer = 0;
+    this.trauma = 0;
+    this.activeMineKey = null;
+    this.activeMineProgress = 0;
+    this.worldMeshDirty = true;
+    this.needsStaticRedraw = true;
+    this.stats = {
+      kills: 0,
+      finalKills: 0,
+      bedsBroken: 0,
+      blocksPlaced: 0,
+      deaths: 0,
+    };
+
+    this.populateWorldDecor();
+
+    for (const t of init.teams) {
+      this.teams[t.id].eliminated = t.eliminated;
+      this.teams[t.id].upgrades = { ...t.upgrades };
+      this.teams[t.id].traps = [...t.traps];
+      if (!t.bedAlive) {
+        destroyBed(this.teams, this.voxels, t.id);
+        const bedMesh = this.bedGroups.get(t.id);
+        if (bedMesh) bedMesh.visible = false;
+      }
+    }
+
+    this.actors = init.actors.map((dto) => {
+      const isSelf = dto.id === init.selfId;
+      if (dto.avatar && !isSelf) {
+        this.remoteAvatars.set(dto.id, dto.avatar);
+      }
+      const actor = this.createActorFromNetDto(dto, isSelf);
+      if (isSelf) {
+        actor.wallet = { ...init.selfWallet };
+        actor.hotbar = init.selfHotbar.map((s) => (s ? { ...s } : null));
+        actor.selectedSlot = init.selfSelectedSlot;
+        this.selectedKit = dto.kit;
+      }
+      return actor;
+    });
+
+    for (const actor of this.actors) {
+      this.ensureActorRig(actor);
+    }
+    this.syncWorldInstances();
+
+    this.phase = 'playing';
+    this.outcome = null;
+    this.shopMode = 'none';
+    this.keysPressed.clear();
+    this.mouseDownLeft = false;
+    this.mouseDownRight = false;
+    this.sprintToggled = false;
+    this.viewModel.root.visible = this.cameraMode === 'first_person';
+    document.body.dataset.state = 'playing';
+    this.sound.setAmbientActive(true);
+    this.renderer.domElement.focus();
+    this.setTitleAlert(
+      `ONLINE · ${this.teams[this.localTeam].name.toUpperCase()} TEAM`,
+      `Room ${init.roomCode} · Guard your Bed & eliminate rivals!`,
+      this.teams[this.localTeam].color,
+      3.4,
+    );
+    this.pushHudSnapshot(true);
+  }
+
+  private createActorFromNetDto(dto: NetActorState, isSelf: boolean): Actor {
+    const actor = createActorFromKit(
+      dto.id,
+      dto.name,
+      dto.team,
+      isSelf,
+      dto.kit,
+      this.teams[dto.team].spawnTile,
+    );
+    actor.policy = dto.policy;
+    actor.x = dto.x;
+    actor.y = dto.y;
+    actor.z = dto.z;
+    actor.vx = dto.vx;
+    actor.vy = dto.vy;
+    actor.vz = dto.vz;
+    actor.yaw = dto.yaw;
+    actor.pitch = dto.pitch;
+    actor.alive = dto.alive;
+    actor.hp = dto.hp;
+    actor.maxHp = dto.maxHp;
+    actor.shieldHp = dto.shieldHp;
+    actor.armorTier = dto.armorTier;
+    actor.swordTier = dto.swordTier;
+    actor.pickTier = dto.pickTier;
+    actor.axeTier = dto.axeTier;
+    actor.hasShears = dto.hasShears;
+    actor.selectedSlot = dto.selectedSlot;
+    if (!isSelf && dto.heldKind) {
+      actor.hotbar[dto.selectedSlot] = {
+        kind: dto.heldKind as NonNullable<Actor['hotbar'][0]>['kind'],
+        label: dto.heldKind,
+        count: 1,
+      };
+    }
+    return actor;
   }
 
   private clearDynamicMeshes(): void {
@@ -909,84 +1083,7 @@ export class BedWarsEngine3D {
       deaths: 0,
     };
 
-    // Sculpted floating island undersides (below y=4)
-    const centerRock = createIslandUndersideGroup(9, 9, this.assets, 0x34d399);
-    centerRock.position.set(22.5, 0, 22.5);
-    this.worldDecorGroup.add(centerRock);
-
-    for (const d of [
-      { x: 22.5, z: 8.5 },
-      { x: 22.5, z: 36.5 },
-      { x: 8.5, z: 22.5 },
-      { x: 36.5, z: 22.5 },
-    ]) {
-      const rock = createIslandUndersideGroup(5, 5, this.assets, 0x38bdf8);
-      rock.position.set(d.x, 0, d.z);
-      this.worldDecorGroup.add(rock);
-    }
-
-    const baseCenters: Record<TeamId, { x: number; z: number }> = {
-      red: { x: 6.5, z: 6.5 },
-      blue: { x: 38.5, z: 6.5 },
-      green: { x: 38.5, z: 38.5 },
-      yellow: { x: 6.5, z: 38.5 },
-    };
-
-    for (const t of Object.values(this.teams)) {
-      const c = baseCenters[t.id];
-      const rock = createIslandUndersideGroup(11, 11, this.assets, new THREE.Color(t.color).getHex());
-      rock.position.set(c.x, 0, c.z);
-      this.worldDecorGroup.add(rock);
-
-      const bed = createBedModel(t.color, t.bedFoot, t.bedHead, this.assets);
-      this.worldDecorGroup.add(bed);
-      this.bedGroups.set(t.id, bed);
-
-      // Item Shop Villager & Team Upgrades Villager
-      const shopGroup = createNpcModel('shop', this.assets);
-      shopGroup.position.set(t.shopNpcTile.x + 0.5, t.shopNpcTile.y, t.shopNpcTile.z + 0.5);
-      shopGroup.rotation.y = Math.atan2(
-        t.spawnTile.x - t.shopNpcTile.x,
-        t.spawnTile.z - t.shopNpcTile.z,
-      );
-      this.worldDecorGroup.add(shopGroup);
-      this.shopNpcs.push({
-        team: t.id,
-        role: 'shop',
-        x: t.shopNpcTile.x + 0.5,
-        y: t.shopNpcTile.y,
-        z: t.shopNpcTile.z + 0.5,
-        group: shopGroup,
-      });
-
-      const upgGroup = createNpcModel('upgrades', this.assets);
-      upgGroup.position.set(t.upgradeNpcTile.x + 0.5, t.upgradeNpcTile.y, t.upgradeNpcTile.z + 0.5);
-      upgGroup.rotation.y = Math.atan2(
-        t.spawnTile.x - t.upgradeNpcTile.x,
-        t.spawnTile.z - t.upgradeNpcTile.z,
-      );
-      this.worldDecorGroup.add(upgGroup);
-      this.shopNpcs.push({
-        team: t.id,
-        role: 'upgrades',
-        x: t.upgradeNpcTile.x + 0.5,
-        y: t.upgradeNpcTile.y,
-        z: t.upgradeNpcTile.z + 0.5,
-        group: upgGroup,
-      });
-    }
-
-    for (const gen of this.generators) {
-      const forge = createForgeModel(gen.type, this.assets);
-      forge.group.position.set(gen.x + 0.5, gen.y, gen.z + 0.5);
-      this.worldDecorGroup.add(forge.group);
-      this.forgeVisuals.push({
-        group: forge.group,
-        crystal: forge.crystal,
-        ring: forge.ring,
-        phase: Math.random() * Math.PI * 2,
-      });
-    }
+    this.populateWorldDecor();
 
     // Spawn Player + 3 AI Teams
     const player = createActorFromKit(
@@ -1041,15 +1138,109 @@ export class BedWarsEngine3D {
     this.syncWorldInstances();
   }
 
+  public setPlayerAvatar(avatar: AvatarConfig): void {
+    this.playerAvatar = { ...avatar };
+    applyAvatarToViewModel(this.viewModel, this.playerAvatar);
+    const player = this.getPlayer();
+    if (player) {
+      const rig = this.ensureActorRig(player);
+      applyAvatarToActorRig(rig, this.playerAvatar, this.teams[player.team].color);
+    }
+    this.needsStaticRedraw = true;
+  }
+
+  private populateWorldDecor(): void {
+    const centerRock = createIslandUndersideGroup(9, 9, this.assets, 0x34d399);
+    centerRock.position.set(22.5, 0, 22.5);
+    this.worldDecorGroup.add(centerRock);
+
+    for (const d of [
+      { x: 22.5, z: 8.5 },
+      { x: 22.5, z: 36.5 },
+      { x: 8.5, z: 22.5 },
+      { x: 36.5, z: 22.5 },
+    ]) {
+      const rock = createIslandUndersideGroup(5, 5, this.assets, 0x38bdf8);
+      rock.position.set(d.x, 0, d.z);
+      this.worldDecorGroup.add(rock);
+    }
+
+    const baseCenters: Record<TeamId, { x: number; z: number }> = {
+      red: { x: 6.5, z: 6.5 },
+      blue: { x: 38.5, z: 6.5 },
+      green: { x: 38.5, z: 38.5 },
+      yellow: { x: 6.5, z: 38.5 },
+    };
+
+    for (const t of Object.values(this.teams)) {
+      const c = baseCenters[t.id];
+      const rock = createIslandUndersideGroup(11, 11, this.assets, new THREE.Color(t.color).getHex());
+      rock.position.set(c.x, 0, c.z);
+      this.worldDecorGroup.add(rock);
+
+      const bed = createBedModel(t.color, t.bedFoot, t.bedHead, this.assets);
+      this.worldDecorGroup.add(bed);
+      this.bedGroups.set(t.id, bed);
+
+      const shopGroup = createNpcModel('shop', this.assets);
+      shopGroup.position.set(t.shopNpcTile.x + 0.5, t.shopNpcTile.y, t.shopNpcTile.z + 0.5);
+      shopGroup.rotation.y = Math.atan2(
+        t.spawnTile.x - t.shopNpcTile.x,
+        t.spawnTile.z - t.shopNpcTile.z,
+      );
+      this.worldDecorGroup.add(shopGroup);
+      this.shopNpcs.push({
+        team: t.id,
+        role: 'shop',
+        x: t.shopNpcTile.x + 0.5,
+        y: t.shopNpcTile.y,
+        z: t.shopNpcTile.z + 0.5,
+        group: shopGroup,
+      });
+
+      const upgGroup = createNpcModel('upgrades', this.assets);
+      upgGroup.position.set(t.upgradeNpcTile.x + 0.5, t.upgradeNpcTile.y, t.upgradeNpcTile.z + 0.5);
+      upgGroup.rotation.y = Math.atan2(
+        t.spawnTile.x - t.upgradeNpcTile.x,
+        t.spawnTile.z - t.upgradeNpcTile.z,
+      );
+      this.worldDecorGroup.add(upgGroup);
+      this.shopNpcs.push({
+        team: t.id,
+        role: 'upgrades',
+        x: t.upgradeNpcTile.x + 0.5,
+        y: t.upgradeNpcTile.y,
+        z: t.upgradeNpcTile.z + 0.5,
+        group: upgGroup,
+      });
+    }
+
+    for (const gen of this.generators) {
+      const forge = createForgeModel(gen.type, this.assets);
+      forge.group.position.set(gen.x + 0.5, gen.y, gen.z + 0.5);
+      this.worldDecorGroup.add(forge.group);
+      this.forgeVisuals.push({
+        group: forge.group,
+        crystal: forge.crystal,
+        ring: forge.ring,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
   private ensureActorRig(actor: Actor): ActorModelRig {
     let rig = this.actorRigs.get(actor.id);
     if (!rig) {
+      const customAvatar = actor.isPlayer ? this.playerAvatar : this.remoteAvatars.get(actor.id);
       rig = createActorModelRig(
         this.teams[actor.team].color,
-        actor.isPlayer,
+        actor.isPlayer || Boolean(customAvatar),
         actor.policy === 'golem',
         this.assets,
       );
+      if (customAvatar) {
+        applyAvatarToActorRig(rig, customAvatar, this.teams[actor.team].color);
+      }
       this.dynamicGroup.add(rig.group);
       this.actorRigs.set(actor.id, rig);
     }
@@ -1057,7 +1248,7 @@ export class BedWarsEngine3D {
   }
 
   public getPlayer(): Actor | undefined {
-    return this.actors.find((a) => a.isPlayer);
+    return this.actors.find((a) => a.id === this.localPlayerId) ?? this.actors.find((a) => a.isPlayer);
   }
 
   public isNearShop(): boolean {
@@ -1074,6 +1265,9 @@ export class BedWarsEngine3D {
     if (!item) return { ok: false, reason: 'Item not found' };
     const res = purchaseShopItem(p, item);
     if (res.ok) {
+      if (this.onlineNet) {
+        this.onlineNet.send({ type: 'match:shop_buy', itemId });
+      }
       this.sound.playPurchase();
       this.spawnBurst(p.x, p.y + 0.9, p.z, '#34d399', 10);
       this.pushHudSnapshot(true);
@@ -1089,6 +1283,9 @@ export class BedWarsEngine3D {
     const team = this.teams[p.team];
     const res = purchaseTeamUpgrade(p.wallet, team.upgrades, upgradeId);
     if (res.ok) {
+      if (this.onlineNet) {
+        this.onlineNet.send({ type: 'match:upgrade_buy', upgradeId });
+      }
       this.sound.playPurchase();
       this.pushFeed(`Team unlocked ${upgradeId.replace('_', ' ')} Tier ${res.newTier}!`, '#38bdf8');
       this.pushHudSnapshot(true);
@@ -1104,6 +1301,9 @@ export class BedWarsEngine3D {
     const team = this.teams[p.team];
     const res = purchaseTeamTrap(p.wallet, team, trapId);
     if (res.ok) {
+      if (this.onlineNet) {
+        this.onlineNet.send({ type: 'match:trap_buy', trapId });
+      }
       this.sound.playPurchase();
       this.pushFeed(`Armed Base Trap (${team.traps.length}/3)!`, '#38bdf8');
       this.pushHudSnapshot(true);
@@ -1282,6 +1482,12 @@ export class BedWarsEngine3D {
     p.kitCooldown = getKitCooldown(p.kit.active);
     this.sound.playAbility();
 
+    if (this.onlineNet) {
+      this.onlineNet.send({ type: 'match:kit_active', yaw: p.yaw, pitch: p.pitch });
+      this.pushHudSnapshot(true);
+      return;
+    }
+
     const aim = this.getAimOriginAndDir(p);
 
     switch (p.kit.active) {
@@ -1357,8 +1563,9 @@ export class BedWarsEngine3D {
         break;
       }
       case 'healing_totem': {
-        p.hp = Math.min(p.maxHp, p.hp + 36);
+        p.hp = Math.min(p.maxHp, p.hp + 32);
         p.shieldHp = Math.min(30, p.shieldHp + 12);
+        p.regenTimer = Math.max(p.regenTimer, 5.0);
         this.spawnBurst(p.x, p.y + 1, p.z, '#34d399', 18);
         break;
       }
@@ -1392,6 +1599,16 @@ export class BedWarsEngine3D {
         this.sound.playSwing();
         const isCrit = !p.grounded && p.vy < -0.5;
         const usingKb = slot?.kind === 'knockback_stick';
+        if (this.onlineNet) {
+          this.onlineNet.send({
+            type: 'match:melee',
+            targetId: target.id,
+            isCrit,
+            usingKb,
+          });
+          this.hitConfirmTimer = 0.15;
+          return;
+        }
         const dmg = computeMeleeDamage(p, target, this.teams[p.team], this.teams[target.team], {
           usingKnockbackStick: usingKb,
           isCrit,
@@ -1432,10 +1649,22 @@ export class BedWarsEngine3D {
       this.pushFeed('Out of Arrows! Buy Arrows in Ranged shop.', '#fca5a5');
       return;
     }
-    if (arrowIdx !== -1) this.consumeHotbarSlot(p, arrowIdx, false);
-    const powerScale = 0.72 + Math.max(0, Math.min(1, charge)) * 0.48;
     p.attackCooldown = p.kit.passive === 'eagle_eye' ? 0.3 : 0.42;
     p.bowReleaseTimer = 0.18;
+    this.sound.playBowRelease(charge);
+    if (this.onlineNet) {
+      this.onlineNet.send({
+        type: 'match:fire_proj',
+        kind: 'arrow',
+        yaw: p.yaw,
+        pitch: p.pitch,
+        charge,
+        slot: p.selectedSlot,
+      });
+      return;
+    }
+    if (arrowIdx !== -1) this.consumeHotbarSlot(p, arrowIdx, false);
+    const powerScale = 0.72 + Math.max(0, Math.min(1, charge)) * 0.48;
     this.spawnProjectile3D(
       'arrow',
       p,
@@ -1445,7 +1674,6 @@ export class BedWarsEngine3D {
       Math.round(computeBowDamage(p) * powerScale),
       2.0,
     );
-    this.sound.playBowRelease(charge);
   }
 
   private triggerPlayerRightClick(fromMouseHold = false): void {
@@ -1489,10 +1717,21 @@ export class BedWarsEngine3D {
           this.worldMeshDirty = true;
           p.attackSwingTimer = 0.14;
           p.useAnimTimer = 0.2;
-          this.consumeHotbarSlot(p, p.selectedSlot);
+          const usedSlot = p.selectedSlot;
+          this.consumeHotbarSlot(p, usedSlot);
           this.stats.blocksPlaced += 1;
           this.sound.playBlockPlace(blockKind);
           this.spawnBurst(px + 0.5, py + 0.5, pz + 0.5, '#e2e8f0', 4);
+          if (this.onlineNet) {
+            this.onlineNet.send({
+              type: 'match:place_block',
+              x: px,
+              y: py,
+              z: pz,
+              kind: blockKind,
+              slot: usedSlot,
+            });
+          }
         }
       }
       return;
@@ -1504,6 +1743,15 @@ export class BedWarsEngine3D {
       const tx = hit ? hit.vx + hit.nx + 0.5 : Math.floor(p.x + aim.dx * 1.5) + 0.5;
       const ty = hit ? hit.vy + hit.ny + 0.5 : Math.floor(p.y) + 0.5;
       const tz = hit ? hit.vz + hit.nz + 0.5 : Math.floor(p.z + aim.dz * 1.5) + 0.5;
+      const usedSlot = p.selectedSlot;
+      p.useAnimTimer = 0.22;
+      this.consumeHotbarSlot(p, usedSlot);
+      this.sound.playBlockPlace('wood');
+      this.sound.playTntFuse();
+      if (this.onlineNet) {
+        this.onlineNet.send({ type: 'match:place_tnt', x: tx, y: ty, z: tz, slot: usedSlot });
+        return;
+      }
       this.tnts.push({
         id: this.nextId++,
         team: p.team,
@@ -1515,10 +1763,6 @@ export class BedWarsEngine3D {
         fuse: 2.2,
         maxFuse: 2.2,
       });
-      p.useAnimTimer = 0.22;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playBlockPlace('wood');
-      this.sound.playTntFuse();
       this.pushHudSnapshot(true);
       return;
     }
@@ -1537,72 +1781,74 @@ export class BedWarsEngine3D {
     }
 
     // 6. Fireball / Bridge Egg / Ender Pearl
-    if (slot.kind === 'fireball') {
-      this.spawnProjectile3D('fireball', p, p.yaw, p.pitch, 18, 28, 2.8);
+    if (slot.kind === 'fireball' || slot.kind === 'bridge_egg' || slot.kind === 'ender_pearl') {
+      const usedSlot = p.selectedSlot;
       p.useAnimTimer = 0.22;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playThrow('fireball');
-      return;
-    }
-    if (slot.kind === 'bridge_egg') {
-      this.spawnProjectile3D('bridge_egg', p, p.yaw, p.pitch, 15, 0, 1.5);
-      p.useAnimTimer = 0.22;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playThrow('bridge_egg');
-      return;
-    }
-    if (slot.kind === 'ender_pearl') {
-      this.spawnProjectile3D('pearl', p, p.yaw, p.pitch, 21, 0, 1.8);
-      p.useAnimTimer = 0.22;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playThrow('ender_pearl');
+      this.consumeHotbarSlot(p, usedSlot);
+      this.sound.playThrow(slot.kind);
+      const projKind =
+        slot.kind === 'fireball'
+          ? 'fireball'
+          : slot.kind === 'bridge_egg'
+            ? 'bridge_egg'
+            : 'pearl';
+      if (this.onlineNet) {
+        this.onlineNet.send({
+          type: 'match:fire_proj',
+          kind: projKind,
+          yaw: p.yaw,
+          pitch: p.pitch,
+          charge: 1,
+          slot: usedSlot,
+        });
+        return;
+      }
+      if (projKind === 'fireball') {
+        this.spawnProjectile3D('fireball', p, p.yaw, p.pitch, 18, 28, 2.8);
+      } else if (projKind === 'bridge_egg') {
+        this.spawnProjectile3D('bridge_egg', p, p.yaw, p.pitch, 15, 0, 1.5);
+      } else {
+        this.spawnProjectile3D('pearl', p, p.yaw, p.pitch, 21, 0, 1.8);
+      }
       return;
     }
 
     // 7. Consumables (Golden Apple, Speed II, Jump V, Invisibility, Magic Milk)
-    if (slot.kind === 'golden_apple') {
-      p.hp = Math.min(p.maxHp, p.hp + 50);
-      p.shieldHp = Math.min(30, p.shieldHp + 20);
+    if (
+      slot.kind === 'golden_apple' ||
+      slot.kind === 'potion_speed' ||
+      slot.kind === 'potion_jump' ||
+      slot.kind === 'potion_invis' ||
+      slot.kind === 'magic_milk'
+    ) {
+      const usedSlot = p.selectedSlot;
       p.consumeAnimTimer = 0.34;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playConsume('golden_apple');
-      this.spawnBurst(p.x, p.y + 1, p.z, '#facc15', 12);
-      this.pushHudSnapshot(true);
-      return;
-    }
-    if (slot.kind === 'potion_speed') {
-      p.speedBoostTimer = Math.max(p.speedBoostTimer, 45);
-      p.consumeAnimTimer = 0.34;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playConsume('potion_speed');
-      this.pushFeed('Speed II active for 45s!', '#38bdf8');
-      this.pushHudSnapshot(true);
-      return;
-    }
-    if (slot.kind === 'potion_jump') {
-      p.jumpBoostTimer = Math.max(p.jumpBoostTimer, 45);
-      p.consumeAnimTimer = 0.34;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playConsume('potion_jump');
-      this.pushFeed('Jump Boost V active for 45s!', '#34d399');
-      this.pushHudSnapshot(true);
-      return;
-    }
-    if (slot.kind === 'potion_invis') {
-      p.invisTimer = Math.max(p.invisTimer, 30);
-      p.consumeAnimTimer = 0.34;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playConsume('potion_invis');
-      this.pushFeed('Invisibility active for 30s!', '#c4b5fd');
-      this.pushHudSnapshot(true);
-      return;
-    }
-    if (slot.kind === 'magic_milk') {
-      p.magicMilkTimer = Math.max(p.magicMilkTimer, 30);
-      p.consumeAnimTimer = 0.34;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playConsume('magic_milk');
-      this.pushFeed('Magic Milk: Trap immunity for 30s!', '#f8fafc');
+      this.consumeHotbarSlot(p, usedSlot);
+      this.sound.playConsume(slot.kind);
+      if (this.onlineNet) {
+        this.onlineNet.send({ type: 'match:consume', slot: usedSlot });
+        return;
+      }
+      if (slot.kind === 'golden_apple') {
+        p.hp = Math.min(p.maxHp, p.hp + 40);
+        p.shieldHp = Math.min(30, p.shieldHp + 20);
+        p.regenTimer = Math.max(p.regenTimer, 6.0);
+        this.spawnBurst(p.x, p.y + 1, p.z, '#facc15', 12);
+        this.spawnBurst(p.x, p.y + 1.15, p.z, '#34d399', 8);
+        this.pushFeed('Golden Apple: Absorption & Regen II (6s)!', '#fde047');
+      } else if (slot.kind === 'potion_speed') {
+        p.speedBoostTimer = Math.max(p.speedBoostTimer, 45);
+        this.pushFeed('Speed II active for 45s!', '#38bdf8');
+      } else if (slot.kind === 'potion_jump') {
+        p.jumpBoostTimer = Math.max(p.jumpBoostTimer, 45);
+        this.pushFeed('Jump Boost V active for 45s!', '#34d399');
+      } else if (slot.kind === 'potion_invis') {
+        p.invisTimer = Math.max(p.invisTimer, 30);
+        this.pushFeed('Invisibility active for 30s!', '#c4b5fd');
+      } else if (slot.kind === 'magic_milk') {
+        p.magicMilkTimer = Math.max(p.magicMilkTimer, 30);
+        this.pushFeed('Magic Milk: Trap immunity for 30s!', '#f8fafc');
+      }
       this.pushHudSnapshot(true);
       return;
     }
@@ -1614,6 +1860,22 @@ export class BedWarsEngine3D {
       const cx = Math.floor(p.x + fdx * 2.5);
       const cz = Math.floor(p.z + fdz * 2.5);
       const by = Math.floor(p.y);
+      if (this.onlineNet) {
+        const usedSlot = p.selectedSlot;
+        p.useAnimTimer = 0.22;
+        this.consumeHotbarSlot(p, usedSlot);
+        this.sound.playThrow('popup_tower');
+        this.onlineNet.send({
+          type: 'match:place_popup_tower',
+          cx,
+          by,
+          cz,
+          fdx,
+          fdz,
+          slot: usedSlot,
+        });
+        return;
+      }
       let count = 0;
       for (let h = 0; h < 4; h++) {
         for (let dz = -1; dz <= 1; dz++) {
@@ -1645,6 +1907,17 @@ export class BedWarsEngine3D {
 
     // 9. Dream Defender Iron Golem
     if (slot.kind === 'golem_egg') {
+      const gx = p.x + aim.dx * 1.4;
+      const gy = p.y;
+      const gz = p.z + aim.dz * 1.4;
+      const usedSlot = p.selectedSlot;
+      p.useAnimTimer = 0.22;
+      this.consumeHotbarSlot(p, usedSlot);
+      this.sound.playThrow('golem_egg');
+      if (this.onlineNet) {
+        this.onlineNet.send({ type: 'match:spawn_golem', x: gx, y: gy, z: gz, slot: usedSlot });
+        return;
+      }
       const golem = createActorFromKit(
         `golem_${this.nextId++}`,
         'Iron Golem',
@@ -1658,14 +1931,11 @@ export class BedWarsEngine3D {
       golem.hp = 180;
       golem.radius = 0.48;
       golem.height = 2.4;
-      golem.x = p.x + aim.dx * 1.4;
-      golem.y = p.y;
-      golem.z = p.z + aim.dz * 1.4;
+      golem.x = gx;
+      golem.y = gy;
+      golem.z = gz;
       this.actors.push(golem);
       this.ensureActorRig(golem);
-      p.useAnimTimer = 0.22;
-      this.consumeHotbarSlot(p, p.selectedSlot);
-      this.sound.playThrow('golem_egg');
       this.spawnBurst(golem.x, golem.y + 1.2, golem.z, '#cbd5e1', 16);
       this.pushHudSnapshot(true);
     }
@@ -1710,7 +1980,11 @@ export class BedWarsEngine3D {
         actor.miningTargetKey = undefined;
         this.activeMineKey = null;
         this.activeMineProgress = 0;
-        this.breakTeamBed(victimTeam, actor);
+        if (this.onlineNet) {
+          this.onlineNet.send({ type: 'match:mine_break', x: hit.vx, y: hit.vy, z: hit.vz });
+        } else {
+          this.breakTeamBed(victimTeam, actor);
+        }
       }
       return;
     }
@@ -1735,6 +2009,9 @@ export class BedWarsEngine3D {
       this.activeMineKey = null;
       this.activeMineProgress = 0;
       this.sound.playBlockBreak(blk.kind);
+      if (this.onlineNet) {
+        this.onlineNet.send({ type: 'match:mine_break', x: hit.vx, y: hit.vy, z: hit.vz });
+      }
     }
   }
 
@@ -1760,7 +2037,7 @@ export class BedWarsEngine3D {
       `BED DESTRUCTION > ${victimName} Bed destroyed by ${breaker.name}!`,
       this.teams[victimTeam].color,
     );
-    if (victimTeam === 'red') {
+    if (victimTeam === this.localTeam) {
       this.setTitleAlert('BED DESTROYED!', 'You will no longer respawn!', '#ef4444', 3.4);
     } else {
       this.setTitleAlert(
@@ -1852,7 +2129,7 @@ export class BedWarsEngine3D {
       : `${victim.name} fell into the void${finalKill ? ' · FINAL KILL!' : ''}`;
     this.pushFeed(msg, finalKill ? '#38bdf8' : this.teams[victim.team].color);
 
-    const res = checkVictoryCondition(this.teams, 'red');
+    const res = checkVictoryCondition(this.teams, this.localTeam);
     if (res) {
       this.finishMatch(res);
     }
@@ -2155,12 +2432,16 @@ export class BedWarsEngine3D {
       return;
     }
 
-    this.matchTime += dt;
-    this.updateProgressionEvents(dt);
-    this.updateGenerators(dt);
-    this.updateActors(dt);
-    this.updateProjectiles(dt);
-    this.updateTnts(dt);
+    if (this.onlineNet) {
+      this.updateOnlineActors(dt);
+    } else {
+      this.matchTime += dt;
+      this.updateProgressionEvents(dt);
+      this.updateGenerators(dt);
+      this.updateActors(dt);
+      this.updateProjectiles(dt);
+      this.updateTnts(dt);
+    }
 
     // Continuous hold-to-mine while Left Mouse is held
     const player = this.getPlayer();
@@ -2178,7 +2459,7 @@ export class BedWarsEngine3D {
 
     this.updateCamera(dt);
 
-    if (performance.now() - this.lastHudPush > 90) {
+    if (performance.now() - this.lastHudPush > 110) {
       this.pushHudSnapshot(false);
     }
   }
@@ -2317,8 +2598,11 @@ export class BedWarsEngine3D {
       this.camera.lookAt(ax, ay - 0.15, az);
     }
 
-    this.dirLight.position.set(p.x + 18, p.y + 32, p.z + 16);
-    this.dirLight.target.position.set(p.x, p.y, p.z);
+    const lx = Math.round(p.x);
+    const ly = Math.round(p.y);
+    const lz = Math.round(p.z);
+    this.dirLight.position.set(lx + 18, ly + 32, lz + 16);
+    this.dirLight.target.position.set(lx, ly, lz);
   }
 
   private syncFirstPersonHeldItem(p: Actor): void {
@@ -2445,7 +2729,8 @@ export class BedWarsEngine3D {
 
   private updateGenerators(dt: number): void {
     const prog = getMatchProgression(this.matchTime);
-    for (const gen of this.generators) {
+    for (let g = 0; g < this.generators.length; g++) {
+      const gen = this.generators[g];
       let mult = 1;
       if (gen.team) {
         const ft = this.teams[gen.team].upgrades.forge;
@@ -2461,14 +2746,19 @@ export class BedWarsEngine3D {
         gen.timer = gen.interval;
         const gx = gen.x + 0.5;
         const gz = gen.z + 0.5;
-        const nearby = this.drops.filter(
-          (d) => d.type === gen.type && Math.hypot(d.x - gx, d.z - gz) < 1.2,
-        );
-        const total = nearby.reduce((s, d) => s + d.amount, 0);
+        let total = 0;
+        let firstMatch: ResourceDrop | null = null;
+        for (let i = 0; i < this.drops.length; i++) {
+          const d = this.drops[i];
+          if (d.type === gen.type && Math.hypot(d.x - gx, d.z - gz) < 1.2) {
+            total += d.amount;
+            if (!firstMatch) firstMatch = d;
+          }
+        }
         const cap = gen.type === 'iron' ? 48 : gen.type === 'gold' ? 16 : gen.type === 'diamond' ? 4 : 3;
         if (total < cap) {
-          if (nearby.length > 0) {
-            nearby[0].amount += 1;
+          if (firstMatch) {
+            firstMatch.amount += 1;
           } else {
             this.drops.push({
               id: this.nextId++,
@@ -2520,6 +2810,464 @@ export class BedWarsEngine3D {
     return false;
   }
 
+  private updateOnlineActors(dt: number): void {
+    const p = this.getPlayer();
+    if (p) {
+      p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+      p.hitFlashTimer = Math.max(0, p.hitFlashTimer - dt);
+      p.hurtCooldown = Math.max(0, p.hurtCooldown - dt);
+      p.attackCooldown = Math.max(0, p.attackCooldown - dt);
+      p.attackSwingTimer = Math.max(0, p.attackSwingTimer - dt);
+      p.useAnimTimer = Math.max(0, (p.useAnimTimer ?? 0) - dt);
+      p.consumeAnimTimer = Math.max(0, (p.consumeAnimTimer ?? 0) - dt);
+      p.bowReleaseTimer = Math.max(0, (p.bowReleaseTimer ?? 0) - dt);
+      p.equipAnimTimer = Math.max(0, (p.equipAnimTimer ?? 0) - dt);
+      if (this.mouseDownRight && p.hotbar[p.selectedSlot]?.kind === 'void_bow') {
+        p.bowDrawProgress = Math.min(1, (p.bowDrawProgress ?? 0) + dt * 2.1);
+      } else {
+        p.bowDrawProgress = THREE.MathUtils.damp(p.bowDrawProgress ?? 0, 0, 16, dt);
+      }
+
+      if (p.alive) {
+        this.updatePlayerMovement(p, dt);
+        const prevX = p.x;
+        const prevZ = p.z;
+        const nx = p.x + p.vx * dt;
+        if (!this.collidesVoxelBox(nx, p.y, p.z, p.radius, p.height)) {
+          if (
+            p.sneaking &&
+            p.grounded &&
+            hasSupportBelowActor(this.voxels, p.x, p.y, p.z, p.radius) &&
+            !hasSupportBelowActor(this.voxels, nx, p.y, p.z, p.radius)
+          ) {
+            p.vx = 0;
+          } else {
+            p.x = nx;
+          }
+        } else {
+          p.vx = 0;
+        }
+        const nz = p.z + p.vz * dt;
+        if (!this.collidesVoxelBox(p.x, p.y, nz, p.radius, p.height)) {
+          if (
+            p.sneaking &&
+            p.grounded &&
+            hasSupportBelowActor(this.voxels, p.x, p.y, p.z, p.radius) &&
+            !hasSupportBelowActor(this.voxels, p.x, p.y, nz, p.radius)
+          ) {
+            p.vz = 0;
+          } else {
+            p.z = nz;
+          }
+        } else {
+          p.vz = 0;
+        }
+
+        const climbing =
+          this.isActorInLadder(p) &&
+          (this.keysPressed.has('KeyW') || this.keysPressed.has('Space'));
+        if (climbing) {
+          p.vy = Math.max(p.vy, 3.8);
+          p.grounded = false;
+        } else if (
+          p.grounded &&
+          p.vy <= 0 &&
+          this.collidesVoxelBox(p.x, p.y - 0.025, p.z, p.radius, p.height)
+        ) {
+          p.vy = 0;
+        } else {
+          p.vy -= 26 * dt;
+          p.grounded = false;
+        }
+
+        if (p.vy !== 0) {
+          const ny = p.y + p.vy * dt;
+          if (!this.collidesVoxelBox(p.x, ny, p.z, p.radius, p.height)) {
+            p.y = ny;
+            p.grounded = false;
+          } else {
+            if (p.vy < 0) {
+              if (p.vy < -3.8) this.sound.playLand(Math.abs(p.vy));
+              p.y = Math.floor(ny + 0.0005) + 1;
+              p.grounded = true;
+            }
+            p.vy = 0;
+          }
+        }
+        const hDamp = Math.exp((p.grounded ? -14 : -4) * dt);
+        p.vx *= hDamp;
+        p.vz *= hDamp;
+        const movedDist = Math.hypot(p.x - prevX, p.z - prevZ);
+        p.walkPhase += movedDist * 2.1;
+        if (p.grounded && movedDist > 0.004 && !p.sneaking) {
+          const stepNum = Math.floor(p.walkPhase / 1.35);
+          if (stepNum !== this.lastStepCount) {
+            this.lastStepCount = stepNum;
+            const underBlk = this.voxels.get(
+              voxelKey(Math.floor(p.x), Math.floor(p.y - 0.15), Math.floor(p.z)),
+            );
+            this.sound.playFootstep(underBlk?.kind ?? 'stone', p.sprinting);
+          }
+        }
+      }
+
+      const now = performance.now();
+      if (this.onlineNet && now - this.lastPoseSendMs >= 45) {
+        this.lastPoseSendMs = now;
+        this.onlineNet.send({
+          type: 'match:pose',
+          pose: {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            vx: p.vx,
+            vy: p.vy,
+            vz: p.vz,
+            yaw: p.yaw,
+            pitch: p.pitch,
+            sprinting: p.sprinting,
+            sneaking: p.sneaking,
+            blocking: p.blocking,
+            selectedSlot: p.selectedSlot,
+            bowDrawProgress: p.bowDrawProgress ?? 0,
+            swinging: p.attackSwingTimer > 0.05,
+          },
+        });
+      }
+    }
+
+    for (const actor of this.actors) {
+      if (actor.id === this.localPlayerId) continue;
+      actor.attackSwingTimer = Math.max(0, actor.attackSwingTimer - dt);
+      actor.useAnimTimer = Math.max(0, (actor.useAnimTimer ?? 0) - dt);
+      actor.consumeAnimTimer = Math.max(0, (actor.consumeAnimTimer ?? 0) - dt);
+      actor.hitFlashTimer = Math.max(0, actor.hitFlashTimer - dt);
+      actor.scaleX += (1 - actor.scaleX) * Math.min(1, dt * 14);
+      actor.scaleY += (1 - actor.scaleY) * Math.min(1, dt * 14);
+
+      const target = this.remoteInterp.get(actor.id);
+      if (target && actor.alive) {
+        const prevX = actor.x;
+        const prevZ = actor.z;
+        actor.x = THREE.MathUtils.damp(actor.x, target.x, 16, dt);
+        actor.y = THREE.MathUtils.damp(actor.y, target.y, 16, dt);
+        actor.z = THREE.MathUtils.damp(actor.z, target.z, 16, dt);
+        actor.yaw = target.yaw;
+        actor.pitch = target.pitch;
+        actor.vx = target.vx;
+        actor.vz = target.vz;
+        actor.walkPhase += Math.hypot(actor.x - prevX, actor.z - prevZ) * 2.1;
+      }
+    }
+
+    for (let i = 0; i < this.drops.length; i++) {
+      this.drops[i].bobPhase += dt * 4;
+    }
+  }
+
+  public handleOnlineMessage(msg: ServerToClientMsg): void {
+    if (!this.onlineNet) return;
+
+    switch (msg.type) {
+      case 'match:state': {
+        const st = msg.state;
+        this.matchTime = st.matchTime;
+        for (const t of st.teams) {
+          const team = this.teams[t.id];
+          if (!team) continue;
+          team.bedAlive = t.bedAlive;
+          team.eliminated = t.eliminated;
+          team.upgrades = { ...t.upgrades };
+          team.traps = [...t.traps];
+          const bedMesh = this.bedGroups.get(t.id);
+          if (bedMesh) bedMesh.visible = t.bedAlive;
+        }
+
+        const prevPhaseById = new Map<number, number>();
+        for (const d of this.drops) prevPhaseById.set(d.id, d.bobPhase);
+        this.drops = st.drops.map((d) => ({
+          ...d,
+          bobPhase: prevPhaseById.get(d.id) ?? Math.random() * Math.PI * 2,
+        }));
+
+        // Projectiles sync
+        const activeProjIds = new Set(st.projectiles.map((p) => p.id));
+        for (const [id, mesh] of this.projectileMeshes) {
+          if (!activeProjIds.has(id)) {
+            this.dynamicGroup.remove(mesh);
+            this.projectileMeshes.delete(id);
+          }
+        }
+        this.projectiles = st.projectiles.map((p) => {
+          if (!this.projectileMeshes.has(p.id)) {
+            const mesh =
+              p.kind === 'fireball'
+                ? new THREE.Mesh(this.projGeoFireball, this.projMatFireball)
+                : p.kind === 'pearl'
+                  ? new THREE.Mesh(this.projGeoPearl, this.projMatPearl)
+                  : p.kind === 'bridge_egg'
+                    ? new THREE.Mesh(this.projGeoEgg, this.projMatEgg)
+                    : new THREE.Mesh(this.projGeoArrow, this.projMatArrow);
+            this.dynamicGroup.add(mesh);
+            this.projectileMeshes.set(p.id, mesh);
+          }
+          return { ...p, life: 1, maxLife: 1, damage: 0 };
+        });
+
+        // TNTs sync
+        const activeTntIds = new Set(st.tnts.map((t) => t.id));
+        for (const [id, mesh] of this.tntMeshes) {
+          if (!activeTntIds.has(id)) {
+            this.dynamicGroup.remove(mesh);
+            this.tntMeshes.delete(id);
+          }
+        }
+        this.tnts = st.tnts.map((t) => ({ ...t, vy: 0 }));
+
+        // Actors sync
+        const seenIds = new Set<string>();
+        for (const dto of st.actors) {
+          seenIds.add(dto.id);
+          let actor = this.actors.find((a) => a.id === dto.id);
+          const isSelf = dto.id === this.localPlayerId;
+          if (!actor) {
+            if (dto.avatar && !isSelf) this.remoteAvatars.set(dto.id, dto.avatar);
+            actor = this.createActorFromNetDto(dto, isSelf);
+            this.actors.push(actor);
+            this.ensureActorRig(actor);
+          }
+
+          if (isSelf) {
+            const wasAlive = actor.alive;
+            actor.alive = dto.alive;
+            actor.respawnTimer = dto.respawnTimer;
+            if (!wasAlive && dto.alive) {
+              actor.x = dto.x;
+              actor.y = dto.y;
+              actor.z = dto.z;
+              actor.vx = 0;
+              actor.vy = 0;
+              actor.vz = 0;
+              actor.grounded = true;
+              this.spawnBurst(actor.x, actor.y + 0.9, actor.z, this.teams[actor.team].color, 14);
+            }
+            actor.hp = dto.hp;
+            actor.maxHp = dto.maxHp;
+            actor.shieldHp = dto.shieldHp;
+            actor.invulnTimer = dto.invulnTimer;
+            actor.speedBoostTimer = dto.speedBoostTimer;
+            actor.jumpBoostTimer = dto.jumpBoostTimer;
+            actor.invisTimer = dto.invisTimer;
+            actor.miningFatigueTimer = dto.miningFatigueTimer;
+            actor.magicMilkTimer = dto.magicMilkTimer;
+            actor.slowTimer = dto.slowTimer;
+            actor.regenTimer = dto.regenTimer;
+            actor.kitCooldown = dto.kitCooldown;
+            actor.rageStacks = dto.rageStacks;
+          } else {
+            this.remoteInterp.set(dto.id, {
+              x: dto.x,
+              y: dto.y,
+              z: dto.z,
+              yaw: dto.yaw,
+              pitch: dto.pitch,
+              vx: dto.vx,
+              vz: dto.vz,
+            });
+            actor.alive = dto.alive;
+            actor.hp = dto.hp;
+            actor.maxHp = dto.maxHp;
+            actor.armorTier = dto.armorTier;
+            actor.swordTier = dto.swordTier;
+            actor.pickTier = dto.pickTier;
+            actor.axeTier = dto.axeTier;
+            actor.blocking = dto.blocking;
+            actor.invisTimer = dto.invisTimer;
+            actor.attackSwingTimer = Math.max(actor.attackSwingTimer, dto.attackSwingTimer);
+            actor.useAnimTimer = dto.useAnimTimer;
+            actor.consumeAnimTimer = dto.consumeAnimTimer;
+            actor.bowDrawProgress = dto.bowDrawProgress;
+            actor.selectedSlot = dto.selectedSlot;
+            if (dto.heldKind) {
+              actor.hotbar[dto.selectedSlot] = {
+                kind: dto.heldKind as NonNullable<Actor['hotbar'][0]>['kind'],
+                label: dto.heldKind,
+                count: 1,
+              };
+            }
+          }
+        }
+
+        for (let i = this.actors.length - 1; i >= 0; i--) {
+          const a = this.actors[i];
+          if (!seenIds.has(a.id)) {
+            const rig = this.actorRigs.get(a.id);
+            if (rig) {
+              this.dynamicGroup.remove(rig.group);
+              this.actorRigs.delete(a.id);
+            }
+            this.remoteInterp.delete(a.id);
+            this.actors.splice(i, 1);
+          }
+        }
+        break;
+      }
+      case 'match:self': {
+        const p = this.getPlayer();
+        if (!p) break;
+        p.wallet = { ...msg.self.wallet };
+        p.hotbar = msg.self.hotbar.map((s) => (s ? { ...s } : null));
+        p.armorTier = msg.self.armorTier;
+        p.swordTier = msg.self.swordTier;
+        p.pickTier = msg.self.pickTier;
+        p.axeTier = msg.self.axeTier;
+        p.hasShears = msg.self.hasShears;
+        p.hp = msg.self.hp;
+        p.maxHp = msg.self.maxHp;
+        p.shieldHp = msg.self.shieldHp;
+        p.kitCooldown = msg.self.kitCooldown;
+        p.rageStacks = msg.self.rageStacks;
+        this.stats = { ...msg.self.stats };
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'match:block_placed': {
+        const key = voxelKey(msg.x, msg.y, msg.z);
+        if (!this.voxels.has(key)) {
+          if (placeVoxelAt(this.voxels, this.teams, msg.x, msg.y, msg.z, msg.kind, msg.owner ?? this.localTeam)) {
+            this.worldMeshDirty = true;
+            this.spawnBurst(msg.x + 0.5, msg.y + 0.5, msg.z + 0.5, '#e2e8f0', 4);
+          }
+        }
+        break;
+      }
+      case 'match:block_broken': {
+        const key = voxelKey(msg.x, msg.y, msg.z);
+        if (this.voxels.has(key)) {
+          this.voxels.delete(key);
+          this.worldMeshDirty = true;
+          this.sound.playBlockBreak(msg.kind);
+        }
+        break;
+      }
+      case 'match:bed_broken': {
+        destroyBed(this.teams, this.voxels, msg.victimTeam);
+        const bedMesh = this.bedGroups.get(msg.victimTeam);
+        if (bedMesh) bedMesh.visible = false;
+        this.sound.playBedBreak();
+        this.trauma = Math.min(1, this.trauma + 0.55);
+        const foot = this.teams[msg.victimTeam].bedFoot;
+        this.spawnBurst(foot.x + 0.5, foot.y + 0.6, foot.z + 0.5, this.teams[msg.victimTeam].color, 26);
+        const victimName = this.teams[msg.victimTeam].name;
+        this.pushFeed(
+          `BED DESTRUCTION > ${victimName} Bed destroyed by ${msg.breakerName}!`,
+          this.teams[msg.victimTeam].color,
+        );
+        if (msg.victimTeam === this.localTeam) {
+          this.setTitleAlert('BED DESTROYED!', 'You will no longer respawn!', '#ef4444', 3.4);
+        } else {
+          this.setTitleAlert(
+            `${victimName.toUpperCase()} BED DESTROYED!`,
+            `Destroyed by ${msg.breakerName}`,
+            this.teams[msg.victimTeam].color,
+            2.6,
+          );
+        }
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'match:damaged': {
+        const target = this.actors.find((a) => a.id === msg.targetId);
+        if (target) {
+          target.hitFlashTimer = 0.14;
+          target.scaleX = 1.2;
+          target.scaleY = 0.82;
+          this.spawnBurst(target.x, target.y + 1.1, target.z, '#fef08a', 8);
+          if (target.id === this.localPlayerId) {
+            target.vx += msg.knockVx;
+            target.vz += msg.knockVz;
+            target.vy = Math.max(target.vy, msg.knockVy);
+            target.grounded = false;
+            if (msg.damage > 0) this.sound.playHurt();
+            this.trauma = Math.min(1, this.trauma + 0.3);
+          } else if (msg.attackerId === this.localPlayerId) {
+            this.sound.playHit(msg.isCrit, target.blocking);
+            this.hitConfirmTimer = 0.16;
+          }
+        }
+        break;
+      }
+      case 'match:killed': {
+        const victim = this.actors.find((a) => a.id === msg.victimId);
+        if (victim) {
+          this.spawnBurst(victim.x, victim.y + 0.9, victim.z, this.teams[msg.victimTeam].color, 20);
+        }
+        if (msg.victimId === this.localPlayerId) {
+          this.sound.playDefeat();
+          if (!msg.finalKill) {
+            this.setTitleAlert('YOU DIED!', 'Respawning in 5 seconds...', '#f87171', 2.4);
+          }
+        }
+        const feedText = msg.killerName
+          ? `${msg.victimName} was ${msg.cause} by ${msg.killerName}${msg.finalKill ? ' · FINAL KILL!' : ''}`
+          : `${msg.victimName} fell into the void${msg.finalKill ? ' · FINAL KILL!' : ''}`;
+        this.pushFeed(feedText, msg.finalKill ? '#38bdf8' : this.teams[msg.victimTeam].color);
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'match:teleport': {
+        const target = this.actors.find((a) => a.id === msg.targetId);
+        if (target) {
+          this.spawnBurst(target.x, target.y + 1, target.z, '#a78bfa', 14);
+          target.x = msg.x;
+          target.y = msg.y;
+          target.z = msg.z;
+          target.vy = 0;
+          if (target.id === this.localPlayerId) this.sound.playPearlTeleport();
+          this.spawnBurst(target.x, target.y + 1, target.z, '#a78bfa', 16);
+        }
+        break;
+      }
+      case 'match:explode': {
+        for (const key of msg.blocksRemoved) {
+          this.voxels.delete(key);
+        }
+        if (msg.blocksRemoved.length > 0) this.worldMeshDirty = true;
+        this.sound.playExplosion();
+        this.trauma = Math.min(1, this.trauma + 0.5);
+        this.spawnBurst(msg.x, msg.y, msg.z, '#fb923c', 26);
+        this.spawnBurst(msg.x, msg.y, msg.z, '#fef08a', 14);
+        break;
+      }
+      case 'match:alert': {
+        this.setTitleAlert(msg.title, msg.subtitle, msg.color, msg.duration);
+        break;
+      }
+      case 'match:feed': {
+        this.pushFeed(msg.text, msg.color);
+        break;
+      }
+      case 'room:chat_msg': {
+        this.pushFeed(`${msg.msg.senderName}: ${msg.msg.text}`, '#e2e8f0');
+        break;
+      }
+      case 'match:sound': {
+        if (msg.sound === 'pickup') this.sound.playPickup((msg.extra as ResourceType) || 'iron');
+        else if (msg.sound === 'trap') this.sound.playTrapTriggered();
+        else if (msg.sound === 'tier') this.sound.playTierUpgrade();
+        else if (msg.sound === 'arrow_hit') {
+          this.sound.playArrowHit();
+          this.hitConfirmTimer = 0.18;
+        } else if (msg.sound === 'pearl') this.sound.playPearlTeleport();
+        break;
+      }
+      case 'match:over': {
+        this.finishMatch(msg.winnerTeam === this.localTeam ? 'victory' : 'defeat');
+        break;
+      }
+    }
+  }
+
   private updateActors(dt: number): void {
     for (const actor of [...this.actors]) {
       if (!actor.alive) {
@@ -2528,6 +3276,8 @@ export class BedWarsEngine3D {
         if (actor.respawnTimer <= 0) {
           actor.alive = true;
           actor.hp = actor.maxHp;
+          actor.regenTimer = 0;
+          actor.outOfCombatTimer = 4.0;
           actor.invulnTimer = 1.5;
           const sp = this.teams[actor.team].spawnTile;
           actor.x = sp.x + 0.5;
@@ -2583,11 +3333,17 @@ export class BedWarsEngine3D {
       actor.scaleX += (1 - actor.scaleX) * Math.min(1, dt * 14);
       actor.scaleY += (1 - actor.scaleY) * Math.min(1, dt * 14);
 
-      // Heal Pool
+      // Natural Out-of-Combat Regeneration + Regen II + Base Heal Pool
       const team = this.teams[actor.team];
-      if (team.upgrades.heal_pool > 0) {
-        if (Math.hypot(actor.x - (team.bedFoot.x + 0.5), actor.z - (team.bedFoot.z + 0.5)) < 6.5) {
-          actor.hp = Math.min(actor.maxHp, actor.hp + 4 * dt);
+      const nearHealPool =
+        team.upgrades.heal_pool > 0 &&
+        Math.hypot(actor.x - (team.bedFoot.x + 0.5), actor.z - (team.bedFoot.z + 0.5)) < 6.5;
+      const regenRes = stepActorRegeneration(actor, nearHealPool, dt);
+      if (actor.isPlayer && regenRes.healed > 0 && (regenRes.regenActive || nearHealPool)) {
+        const nowMs = performance.now();
+        if (nowMs - this.lastRegenParticleAt > 520) {
+          this.lastRegenParticleAt = nowMs;
+          this.spawnBurst(actor.x, actor.y + 1.0, actor.z, '#4ade80', 4);
         }
       }
 
@@ -2616,10 +3372,10 @@ export class BedWarsEngine3D {
               }
             }
             this.pushFeed(`${otherTeam.name}'s ${trap.replace(/_/g, ' ')} triggered!`, '#38bdf8');
-            if (otherTeam.id === 'red' || actor.isPlayer) {
+            if (otherTeam.id === this.localTeam || actor.isPlayer) {
               this.sound.playTrapTriggered();
             }
-            if (otherTeam.id === 'red') {
+            if (otherTeam.id === this.localTeam) {
               this.setTitleAlert('TRAP TRIGGERED!', `${actor.name} entered your base!`, '#ef4444', 2.4);
             }
           }
@@ -2731,7 +3487,6 @@ export class BedWarsEngine3D {
       // Pick up Resource Drops
       for (let i = this.drops.length - 1; i >= 0; i--) {
         const d = this.drops[i];
-        d.bobPhase += dt * 4;
         const dist = Math.hypot(actor.x - d.x, actor.z - d.z);
         if (dist < 1.35 && Math.abs(actor.y - d.y) < 1.8) {
           let amt = d.amount;
@@ -2748,6 +3503,10 @@ export class BedWarsEngine3D {
       if (actor.y < -3.0) {
         this.processKill(actor, undefined, 'knocked into the void');
       }
+    }
+
+    for (let i = 0; i < this.drops.length; i++) {
+      this.drops[i].bobPhase += dt * 4;
     }
 
     for (const t of Object.values(this.teams)) {
@@ -3117,7 +3876,15 @@ export class BedWarsEngine3D {
       const idx = counts.get(blk.kind) ?? 0;
       if (idx >= POOL_CAPACITIES[blk.kind]) continue;
 
-      const [gx, gy, gz] = key.split(',').map(Number);
+      const { x: gx, y: gy, z: gz } = parseVoxelKey(key);
+      if (
+        blk.kind !== 'glass' &&
+        blk.kind !== 'ladder' &&
+        isVoxelOccluded(this.voxels, gx, gy, gz)
+      ) {
+        continue;
+      }
+
       _vec3.set(gx + 0.5, gy + 0.5, gz + 0.5);
       _mat4.compose(_vec3, _quat, _scale);
       mesh.setMatrixAt(idx, _mat4);
@@ -3164,6 +3931,10 @@ export class BedWarsEngine3D {
       const swing = moving ? Math.sin(actor.walkPhase * 1.4) * 0.55 : 0;
       rig.leftLeg.rotation.x = swing;
       rig.rightLeg.rotation.x = -swing;
+      if (rig.capePivot.visible) {
+        const speedBillow = Math.min(0.45, Math.hypot(actor.vx, actor.vz) * 0.08);
+        rig.capePivot.rotation.x = 0.14 + speedBillow + Math.abs(Math.sin(actor.walkPhase * 1.4)) * 0.12;
+      }
 
       const held = actor.hotbar[actor.selectedSlot]?.kind;
       const heldCat = classifyHeldItem(held);
@@ -3328,6 +4099,9 @@ export class BedWarsEngine3D {
       phase: this.phase,
       cameraMode: this.cameraMode,
       pointerLocked: this.pointerLocked,
+      localTeam: this.localTeam,
+      onlineRoomCode: this.onlineRoomCode,
+      pingMs: this.onlineNet ? this.onlineNet.getPingMs() : undefined,
       outcome: this.outcome,
       matchTime: Math.floor(this.matchTime),
       nextEventName: prog.nextEventName,
@@ -3349,6 +4123,18 @@ export class BedWarsEngine3D {
       invisTimer: p ? Math.ceil(p.invisTimer) : 0,
       miningFatigueTimer: p ? Math.ceil(p.miningFatigueTimer) : 0,
       magicMilkTimer: p ? Math.ceil(p.magicMilkTimer) : 0,
+      regenTimer: p ? Math.ceil(p.regenTimer) : 0,
+      passiveRegenActive: p
+        ? p.alive &&
+          p.hp < p.maxHp &&
+          (p.regenTimer > 0 ||
+            p.outOfCombatTimer >= 4.0 ||
+            (this.teams[p.team].upgrades.heal_pool > 0 &&
+              Math.hypot(
+                p.x - (this.teams[p.team].bedFoot.x + 0.5),
+                p.z - (this.teams[p.team].bedFoot.z + 0.5),
+              ) < 6.5))
+        : false,
       wallet: p ? { ...p.wallet } : { iron: 0, gold: 0, diamond: 0, emerald: 0 },
       armorTier: p ? p.armorTier : 'leather',
       swordTier: p ? p.swordTier : 'wood',
@@ -3392,7 +4178,7 @@ export class BedWarsEngine3D {
 
   private pushHudSnapshot(force: boolean): void {
     const now = performance.now();
-    if (!force && now - this.lastHudPush < 80) return;
+    if (!force && now - this.lastHudPush < 110) return;
     this.lastHudPush = now;
     this.onHudUpdate(this.getHudSnapshot());
   }

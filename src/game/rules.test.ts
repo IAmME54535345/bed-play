@@ -327,4 +327,114 @@ test('Hypixel base islands include fortress keeps, stalls, lanterns, open spawn-
   assert.equal(sfx.muted, false);
 });
 
+test('health regeneration handles combat cooldown, out-of-combat passive regen, Regen II, and Heal Pool', async () => {
+  const { stepActorRegeneration } = await import('./rules');
+  const arena = buildArenaMap();
+  const actor = createActorFromKit('p1', 'Red', 'red', true, BUILTIN_KITS[0], arena.teams.red.spawnTile);
+  actor.invulnTimer = 0;
+
+  // Taking damage resets outOfCombatTimer to 0
+  applyDamageToActor(actor, 40);
+  assert.equal(actor.hp, 60);
+  assert.equal(actor.outOfCombatTimer, 0);
+
+  // During 4s combat cooldown without Heal Pool or Regen II, no natural regen
+  const duringCombat = stepActorRegeneration(actor, false, 1.0);
+  assert.equal(duringCombat.healed, 0);
+  assert.equal(actor.hp, 60);
+
+  // After 4s out of combat, natural passive regen (+2 HP/s) kicks in
+  stepActorRegeneration(actor, false, 3.0);
+  const afterCooldown = stepActorRegeneration(actor, false, 2.0);
+  assert.equal(afterCooldown.healed, 4);
+  assert.equal(actor.hp, 64);
+
+  // Golden Apple / Regen II heals faster (+4.5 HP/s) even if recently hit
+  applyDamageToActor(actor, 10);
+  assert.equal(actor.hp, 54);
+  actor.regenTimer = 3.0;
+  const regenTick = stepActorRegeneration(actor, false, 2.0);
+  assert.equal(regenTick.regenActive, true);
+  assert.equal(actor.hp, 63);
+
+  // Clamps cleanly at maxHp even with Heal Pool active
+  stepActorRegeneration(actor, true, 12.0);
+  assert.equal(actor.hp, actor.maxHp);
+});
+
+test('avatar customization provides valid defaults, presets, sanitization, and cape lookup', async () => {
+  const {
+    AVATAR_ACCESSORIES,
+    AVATAR_CAPES,
+    AVATAR_HAIRSTYLES,
+    AVATAR_OUTFITS,
+    DEFAULT_AVATAR,
+    getCapeHex,
+    randomizeAvatarConfig,
+    sanitizeAvatarConfig,
+  } = await import('./avatar');
+
+  assert.ok(AVATAR_HAIRSTYLES.length >= 5);
+  assert.ok(AVATAR_ACCESSORIES.length >= 5);
+  assert.ok(AVATAR_OUTFITS.length >= 4);
+  assert.ok(AVATAR_CAPES.length >= 4);
+
+  const sanitized = sanitizeAvatarConfig({
+    skinTone: 'invalid-color',
+    hairStyle: 'bogus' as unknown as typeof DEFAULT_AVATAR.hairStyle,
+    accessory: 'crown',
+    cape: 'royal',
+  });
+  assert.equal(sanitized.skinTone, DEFAULT_AVATAR.skinTone);
+  assert.equal(sanitized.hairStyle, DEFAULT_AVATAR.hairStyle);
+  assert.equal(sanitized.accessory, 'crown');
+  assert.equal(sanitized.cape, 'royal');
+
+  assert.equal(getCapeHex('none', '#ef4444'), null);
+  assert.equal(getCapeHex('team', '#ef4444'), '#ef4444');
+  assert.equal(getCapeHex('royal', '#ef4444'), '#eab308');
+
+  const rand = randomizeAvatarConfig();
+  assert.match(rand.skinTone, /^#[0-9a-fA-F]{6}$/);
+  assert.match(rand.primaryColor, /^#[0-9a-fA-F]{6}$/);
+});
+
+test('voxel occlusion culling skips buried blocks while keeping glass-adjacent and exposed faces', async () => {
+  const { isVoxelOccluded, parseVoxelKey } = await import('./map');
+  const parsed = parseVoxelKey('12,5,34');
+  assert.deepEqual(parsed, { x: 12, y: 5, z: 34 });
+
+  const arena = buildArenaMap();
+  let totalVoxels = 0;
+  let visibleVoxels = 0;
+  for (const [key, blk] of arena.voxels) {
+    if (blk.bedTeam) continue;
+    totalVoxels++;
+    const p = parseVoxelKey(key);
+    if (blk.kind === 'glass' || blk.kind === 'ladder' || !isVoxelOccluded(arena.voxels, p.x, p.y, p.z)) {
+      visibleVoxels++;
+    }
+  }
+  // Base islands have multi-layer stone/grass cores that must cull cleanly
+  assert.ok(visibleVoxels < totalVoxels);
+  assert.ok(visibleVoxels > 0);
+});
+
+test('multiplayer protocol helpers normalize room codes and sanitize names and chat', async () => {
+  const {
+    generateRoomCode,
+    normalizeRoomCode,
+    sanitizeChatText,
+    sanitizePlayerName,
+  } = await import('./netProtocol');
+
+  const code = generateRoomCode();
+  assert.equal(code.length, 5);
+  assert.match(code, /^[A-Z2-9]{5}$/);
+
+  assert.equal(normalizeRoomCode(' sky-42! '), 'SKY42');
+  assert.equal(sanitizePlayerName('  <Alex>\n  '), 'Alex');
+  assert.equal(sanitizePlayerName('   '), 'Player');
+  assert.equal(sanitizeChatText('  gg\nwp  '), 'gg wp');
+});
 

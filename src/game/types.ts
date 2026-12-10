@@ -294,6 +294,8 @@ export interface Actor {
   magicMilkTimer: number;
   slowTimer: number;
   arrowRegenTimer: number;
+  regenTimer: number;
+  outOfCombatTimer: number;
   wallet: Wallet;
   hotbar: (HotbarSlot | null)[];
   selectedSlot: number;
@@ -344,6 +346,9 @@ export interface HudSnapshot {
   phase: GamePhase;
   cameraMode: CameraMode;
   pointerLocked: boolean;
+  localTeam: TeamId;
+  onlineRoomCode?: string;
+  pingMs?: number;
   outcome: 'victory' | 'defeat' | null;
   matchTime: number;
   nextEventName: string;
@@ -365,6 +370,8 @@ export interface HudSnapshot {
   invisTimer: number;
   miningFatigueTimer: number;
   magicMilkTimer: number;
+  regenTimer: number;
+  passiveRegenActive: boolean;
   wallet: Wallet;
   armorTier: ArmorTier;
   swordTier: SwordTier;

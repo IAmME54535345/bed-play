@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AvatarModal } from './components/AvatarModal';
 import { CustomKitModal } from './components/CustomKitModal';
 import { GameHud } from './components/GameHud';
 import { GameOverModal } from './components/GameOverModal';
+import { OnlineLobbyModal } from './components/OnlineLobbyModal';
 import { PauseModal } from './components/PauseModal';
 import { ShopModal } from './components/ShopModal';
 import { TitleScreen } from './components/TitleScreen';
+import { type AvatarConfig, loadAvatarConfig, saveAvatarConfig } from './game/avatar';
 import { BedWarsEngine3D } from './game/engine3d';
 import {
   BUILTIN_KITS,
@@ -21,10 +24,18 @@ import {
   saveUnlockedKitIds,
   unlockKitWithCoins,
 } from './game/kits';
+import { BedWarsNetClient, loadPlayerName, savePlayerName } from './game/net';
+import type {
+  RoomChatMessage,
+  RoomStatePayload,
+  RoomSummary,
+} from './game/netProtocol';
+import { normalizeRoomCode } from './game/netProtocol';
 import type {
   CoinRewardBreakdown,
   HudSnapshot,
   KitConfig,
+  TeamId,
   TeamUpgradeId,
   TrapId,
 } from './game/types';
@@ -32,6 +43,7 @@ import type {
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<BedWarsEngine3D | null>(null);
+  const netClientRef = useRef<BedWarsNetClient | null>(null);
 
   const [customKits, setCustomKits] = useState<KitConfig[]>(() => loadCustomKits());
   const allKits = useMemo(() => [...BUILTIN_KITS, ...customKits], [customKits]);
@@ -46,10 +58,21 @@ export default function App() {
     return BUILTIN_KITS[0].id;
   });
   const [forgeOpen, setForgeOpen] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const [onlineOpen, setOnlineOpen] = useState(false);
+  const [avatar, setAvatar] = useState<AvatarConfig>(() => loadAvatarConfig());
+  const [playerName, setPlayerName] = useState<string>(() => loadPlayerName());
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [lastReward, setLastReward] = useState<CoinRewardBreakdown | null>(null);
   const rewardGrantedRef = useRef(false);
+
+  const [onlineConnected, setOnlineConnected] = useState(false);
+  const [onlinePing, setOnlinePing] = useState(0);
+  const [onlineRoom, setOnlineRoom] = useState<RoomStatePayload | null>(null);
+  const [onlineChat, setOnlineChat] = useState<RoomChatMessage[]>([]);
+  const [publicRooms, setPublicRooms] = useState<RoomSummary[]>([]);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
 
   const selectedKit = useMemo(
     () => allKits.find((k) => k.id === selectedKitId) ?? BUILTIN_KITS[0],
@@ -65,6 +88,44 @@ export default function App() {
 
   const activeKitRef = useRef(activeUnlockedKit);
   activeKitRef.current = activeUnlockedKit;
+  const avatarRef = useRef(avatar);
+  avatarRef.current = avatar;
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
+
+  const ensureNetClient = useCallback(() => {
+    if (!netClientRef.current) {
+      const client = new BedWarsNetClient();
+      client.setListeners({
+        onConnectionChange: (c) => setOnlineConnected(c),
+        onPingUpdate: (ms) => setOnlinePing(ms),
+        onRoomState: (room) => {
+          setOnlineRoom(room);
+          setOnlineChat(room?.chat ?? []);
+          setOnlineError(null);
+        },
+        onRoomChat: (msg) => {
+          setOnlineChat((prev) => [...prev, msg].slice(-30));
+        },
+        onRoomsListed: (rooms) => setPublicRooms(rooms),
+        onError: (err) => setOnlineError(err),
+        onMatchMessage: (msg) => {
+          if (msg.type === 'match:started') {
+            setForgeOpen(false);
+            setAvatarOpen(false);
+            setOnlineOpen(false);
+            setLastReward(null);
+            rewardGrantedRef.current = false;
+            engineRef.current?.startOnlineMatch(msg.init, client, avatarRef.current);
+          } else {
+            engineRef.current?.handleOnlineMessage(msg);
+          }
+        },
+      });
+      netClientRef.current = client;
+    }
+    return netClientRef.current;
+  }, []);
 
   const handleOpenShop = useCallback((mode: 'items' | 'upgrades' | 'toggle') => {
     const eng = engineRef.current;
@@ -108,19 +169,34 @@ export default function App() {
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
+    const roomCodeParam = normalizeRoomCode(params.get('room') || '');
     if (params.get('autostart') === '1') {
       rewardGrantedRef.current = false;
       engine.startMatch(activeKitRef.current);
     } else {
       document.body.dataset.state = 'title';
       setHud(engine.getHudSnapshot());
+      if (roomCodeParam.length >= 4) {
+        setOnlineOpen(true);
+        const client = ensureNetClient();
+        client
+          .joinRoom({
+            code: roomCodeParam,
+            name: playerNameRef.current,
+            kit: activeKitRef.current,
+            avatar: avatarRef.current,
+          })
+          .catch(() => setOnlineError('Could not join room from invite link.'));
+      }
     }
 
     return () => {
       engine.destroy();
       engineRef.current = null;
+      netClientRef.current?.close();
+      netClientRef.current = null;
     };
-  }, []);
+  }, [ensureNetClient]);
 
   // Grant Bed Wars Coins once per match completion
   useEffect(() => {
@@ -137,8 +213,8 @@ export default function App() {
   }, [hud?.phase, hud?.stats, hud?.outcome]);
 
   useEffect(() => {
-    engineRef.current?.setModalCoverOpen(forgeOpen);
-  }, [forgeOpen]);
+    engineRef.current?.setModalCoverOpen(forgeOpen || avatarOpen || onlineOpen);
+  }, [forgeOpen, avatarOpen, onlineOpen]);
 
   const handleSelectKit = (id: string) => {
     setSelectedKitId(id);
@@ -191,22 +267,98 @@ export default function App() {
     }
   };
 
+  const handleSaveAvatar = (nextAvatar: AvatarConfig) => {
+    setAvatar(nextAvatar);
+    saveAvatarConfig(nextAvatar);
+    engineRef.current?.setPlayerAvatar(nextAvatar);
+    engineRef.current?.sound.playPurchase();
+    setAvatarOpen(false);
+  };
+
+  const handleChangePlayerName = (name: string) => {
+    setPlayerName(name);
+    savePlayerName(name);
+  };
+
+  const handleOpenOnline = useCallback(() => {
+    setForgeOpen(false);
+    setAvatarOpen(false);
+    setOnlineOpen(true);
+    const client = ensureNetClient();
+    client.connect().catch(() => setOnlineError('Failed to connect to multiplayer server.'));
+  }, [ensureNetClient]);
+
+  const handleRefreshRooms = useCallback(() => {
+    const client = ensureNetClient();
+    client.listRooms().catch(() => {});
+  }, [ensureNetClient]);
+
+  const handleCreateRoom = (visibility: 'private' | 'public', fillWithBots: boolean) => {
+    setOnlineError(null);
+    const client = ensureNetClient();
+    client
+      .createRoom({
+        name: playerName,
+        visibility,
+        fillWithBots,
+        kit: activeUnlockedKit,
+        avatar,
+      })
+      .catch(() => setOnlineError('Could not create room.'));
+  };
+
+  const handleJoinRoom = (code: string) => {
+    setOnlineError(null);
+    const client = ensureNetClient();
+    client
+      .joinRoom({
+        code,
+        name: playerName,
+        kit: activeUnlockedKit,
+        avatar,
+      })
+      .catch(() => setOnlineError('Could not join room.'));
+  };
+
+  const handleQuickMatch = () => {
+    setOnlineError(null);
+    const client = ensureNetClient();
+    client
+      .quickMatch({
+        name: playerName,
+        kit: activeUnlockedKit,
+        avatar,
+      })
+      .catch(() => setOnlineError('Quick match failed.'));
+  };
+
   const handleStartMatch = useCallback(() => {
     const eng = engineRef.current;
     if (!eng) return;
     if (!isKitUnlocked(selectedKit, unlockedKitIds)) return;
     setForgeOpen(false);
+    setAvatarOpen(false);
+    setOnlineOpen(false);
     setLastReward(null);
     rewardGrantedRef.current = false;
+    eng.setPlayerAvatar(avatar);
     eng.startMatch(selectedKit);
-  }, [selectedKit, unlockedKitIds]);
+  }, [selectedKit, unlockedKitIds, avatar]);
 
-  const handleReturnTitle = () => {
+  const handleReturnTitle = (reopenOnlineLobby = false) => {
     const eng = engineRef.current;
     if (!eng) return;
+    const wasOnline = Boolean(eng.getHudSnapshot().onlineRoomCode);
+    eng.disconnectOnline();
+    if (wasOnline && !reopenOnlineLobby) {
+      netClientRef.current?.leaveRoom();
+    }
     eng.initArena(activeKitRef.current);
     eng.setShopMode('none');
     eng.setPhase('title');
+    if (reopenOnlineLobby) {
+      setOnlineOpen(true);
+    }
   };
 
   const handleToggleMute = () => {
@@ -235,6 +387,7 @@ export default function App() {
   };
 
   const phase = hud?.phase ?? 'title';
+  const isOnlineMatch = Boolean(hud?.onlineRoomCode);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#0c1b38]">
@@ -247,12 +400,17 @@ export default function App() {
           selectedKitId={selectedKit.id}
           unlockedKitIds={unlockedKitIds}
           coins={coins}
+          avatar={avatar}
           onSelectKit={handleSelectKit}
           onUnlockKit={handleUnlockKit}
           onDeleteCustomKit={handleDeleteCustomKit}
           onOpenKitForge={() => setForgeOpen(true)}
+          onOpenAvatarModal={() => setAvatarOpen(true)}
+          onOpenOnlineModal={handleOpenOnline}
           onStartMatch={handleStartMatch}
           forgeOpen={forgeOpen}
+          avatarOpen={avatarOpen}
+          onlineOpen={onlineOpen}
         />
       )}
 
@@ -262,6 +420,40 @@ export default function App() {
           forgeCost={CUSTOM_KIT_FORGE_COST}
           onClose={() => setForgeOpen(false)}
           onSave={handleSaveCustomKit}
+        />
+      )}
+
+      {avatarOpen && (
+        <AvatarModal
+          initialAvatar={avatar}
+          onClose={() => setAvatarOpen(false)}
+          onSave={handleSaveAvatar}
+        />
+      )}
+
+      {onlineOpen && (
+        <OnlineLobbyModal
+          playerName={playerName}
+          onChangePlayerName={handleChangePlayerName}
+          selectedKit={activeUnlockedKit}
+          avatar={avatar}
+          connected={onlineConnected}
+          pingMs={onlinePing}
+          room={onlineRoom}
+          chatMessages={onlineChat}
+          publicRooms={publicRooms}
+          errorMsg={onlineError}
+          onClearError={() => setOnlineError(null)}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onQuickMatch={handleQuickMatch}
+          onRefreshRooms={handleRefreshRooms}
+          onLeaveRoom={() => netClientRef.current?.leaveRoom()}
+          onSetTeam={(team: TeamId) => netClientRef.current?.setTeam(team)}
+          onToggleFillBots={(fill: boolean) => netClientRef.current?.setFillBots(fill)}
+          onSendChat={(txt: string) => netClientRef.current?.sendChat(txt)}
+          onStartOnlineMatch={() => netClientRef.current?.startMatch()}
+          onClose={() => setOnlineOpen(false)}
         />
       )}
 
@@ -291,13 +483,14 @@ export default function App() {
 
       {phase === 'paused' && (
         <PauseModal
+          isOnline={isOnlineMatch}
           onResume={() => engineRef.current?.setPhase('playing')}
           onRestart={() => {
             rewardGrantedRef.current = false;
             setLastReward(null);
             engineRef.current?.startMatch(activeKitRef.current);
           }}
-          onTitle={handleReturnTitle}
+          onTitle={() => handleReturnTitle(false)}
         />
       )}
 
@@ -309,9 +502,13 @@ export default function App() {
           onPlayAgain={() => {
             rewardGrantedRef.current = false;
             setLastReward(null);
-            engineRef.current?.startMatch(activeKitRef.current);
+            if (isOnlineMatch) {
+              handleReturnTitle(true);
+            } else {
+              engineRef.current?.startMatch(activeKitRef.current);
+            }
           }}
-          onTitle={handleReturnTitle}
+          onTitle={() => handleReturnTitle(false)}
         />
       )}
     </main>

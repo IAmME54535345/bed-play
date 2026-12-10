@@ -101,7 +101,7 @@ export const GameOverModal: React.FC<Props> = ({
             onClick={onPlayAgain}
             className="flex-1 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400"
           >
-            Play Again
+            {hud.onlineRoomCode ? 'Return to Room' : 'Play Again'}
           </button>
           <button
             type="button"

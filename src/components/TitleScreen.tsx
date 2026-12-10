@@ -6,7 +6,9 @@ import {
   KIT_PASSIVES,
   KIT_STARTERS,
 } from '../game/kits';
+import type { AvatarConfig } from '../game/avatar';
 import type { KitConfig } from '../game/types';
+import { AvatarMiniBadge } from './AvatarModal';
 import { KitIcon } from './KitIcon';
 
 interface Props {
@@ -14,12 +16,17 @@ interface Props {
   selectedKitId: string;
   unlockedKitIds: string[];
   coins: number;
+  avatar: AvatarConfig;
   onSelectKit: (id: string) => void;
   onUnlockKit: (id: string) => void;
   onDeleteCustomKit: (id: string) => void;
   onOpenKitForge: () => void;
+  onOpenAvatarModal: () => void;
+  onOpenOnlineModal: () => void;
   onStartMatch: () => void;
   forgeOpen: boolean;
+  avatarOpen: boolean;
+  onlineOpen: boolean;
 }
 
 const CoinIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
@@ -41,12 +48,17 @@ export const TitleScreen: React.FC<Props> = ({
   selectedKitId,
   unlockedKitIds,
   coins,
+  avatar,
   onSelectKit,
   onUnlockKit,
   onDeleteCustomKit,
   onOpenKitForge,
+  onOpenAvatarModal,
+  onOpenOnlineModal,
   onStartMatch,
   forgeOpen,
+  avatarOpen,
+  onlineOpen,
 }) => {
   const selectedKit = kits.find((k) => k.id === selectedKitId) ?? kits[0];
   const selectedUnlocked = isKitUnlocked(selectedKit, unlockedKitIds);
@@ -55,7 +67,7 @@ export const TitleScreen: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (forgeOpen) return;
+      if (forgeOpen || avatarOpen || onlineOpen) return;
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         if (selectedUnlocked) {
@@ -65,7 +77,7 @@ export const TitleScreen: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [forgeOpen, selectedUnlocked, onStartMatch]);
+  }, [forgeOpen, avatarOpen, onlineOpen, selectedUnlocked, onStartMatch]);
 
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between pointer-events-none">
@@ -80,23 +92,35 @@ export const TitleScreen: React.FC<Props> = ({
 
       <div className="relative z-10 flex flex-1 items-center px-6 py-8 md:px-14">
         <div className="w-full max-w-2xl pointer-events-auto">
-          {/* Custom SVG Title Emblem */}
-          <div className="flex items-center gap-4">
-            <svg width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
-              <rect x="4" y="4" width="48" height="48" rx="12" fill="#172540" stroke="#f59e0b" strokeWidth="2.5" />
-              <rect x="12" y="27" width="32" height="14" rx="2" fill="#78350f" stroke="#0f172a" strokeWidth="2" />
-              <rect x="15" y="23" width="26" height="10" rx="2" fill="#ef4444" stroke="#0f172a" strokeWidth="1.5" />
-              <rect x="17" y="19" width="10" height="7" rx="1.5" fill="#f8fafc" stroke="#0f172a" strokeWidth="1.5" />
-              <path d="M35 12L42 19L39 22L32 15L35 12Z" fill="#38bdf8" stroke="#0f172a" strokeWidth="1.5" />
-            </svg>
-            <div>
-              <h1 className="font-display text-4xl md:text-5xl font-extrabold tracking-tight text-white">
-                Skyforge Bed Wars
-              </h1>
-              <p className="mt-1 text-sm text-slate-300">
-                4 Sky Islands · Guard Your Bed · Earn Coins to Unlock Kits
-              </p>
+          {/* Custom SVG Title Emblem + Avatar Customizer Button */}
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <svg width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+                <rect x="4" y="4" width="48" height="48" rx="12" fill="#172540" stroke="#f59e0b" strokeWidth="2.5" />
+                <rect x="12" y="27" width="32" height="14" rx="2" fill="#78350f" stroke="#0f172a" strokeWidth="2" />
+                <rect x="15" y="23" width="26" height="10" rx="2" fill="#ef4444" stroke="#0f172a" strokeWidth="1.5" />
+                <rect x="17" y="19" width="10" height="7" rx="1.5" fill="#f8fafc" stroke="#0f172a" strokeWidth="1.5" />
+                <path d="M35 12L42 19L39 22L32 15L35 12Z" fill="#38bdf8" stroke="#0f172a" strokeWidth="1.5" />
+              </svg>
+              <div>
+                <h1 className="font-display text-4xl md:text-5xl font-extrabold tracking-tight text-white">
+                  Skyforge Bed Wars
+                </h1>
+                <p className="mt-1 text-sm text-slate-300">
+                  4 Sky Islands · Guard Your Bed · Earn Coins to Unlock Kits
+                </p>
+              </div>
             </div>
+
+            <button
+              type="button"
+              data-open-avatar="true"
+              onClick={onOpenAvatarModal}
+              className="flex items-center gap-2.5 rounded-xl border border-sky-400/50 bg-slate-900/90 px-3.5 py-2 text-xs font-bold text-slate-100 shadow-lg hover:border-sky-300 hover:bg-slate-800 whitespace-nowrap"
+            >
+              <AvatarMiniBadge avatar={avatar} size={28} />
+              <span>Customize Avatar</span>
+            </button>
           </div>
 
           {/* Kit Selector */}
@@ -240,19 +264,27 @@ export const TitleScreen: React.FC<Props> = ({
           </div>
 
           {/* Primary Play CTA */}
-          <div className="mt-5 flex flex-wrap items-center gap-4">
+          <div className="mt-5 flex flex-wrap items-center gap-3">
             {selectedUnlocked ? (
               <>
                 <button
                   type="button"
                   data-start="true"
                   onClick={onStartMatch}
-                  className="rounded-xl bg-amber-500 px-8 py-3.5 font-display text-lg font-extrabold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.99] transition-transform whitespace-nowrap"
+                  className="rounded-xl bg-amber-500 px-7 py-3.5 font-display text-lg font-extrabold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.99] transition-transform whitespace-nowrap"
                 >
                   Start Match
                 </button>
+                <button
+                  type="button"
+                  data-open-online="true"
+                  onClick={onOpenOnlineModal}
+                  className="rounded-xl border border-sky-400/70 bg-sky-500/20 px-6 py-3.5 font-display text-lg font-extrabold text-sky-200 shadow-lg hover:bg-sky-500/30 active:scale-[0.99] transition-transform whitespace-nowrap"
+                >
+                  Play Online
+                </button>
                 <span className="text-xs text-slate-400">
-                  Playing as <strong className="text-slate-200">{selectedKit.name}</strong> · Press Enter or Space to drop in
+                  Kit: <strong className="text-slate-200">{selectedKit.name}</strong> · Enter/Space for Solo
                 </span>
               </>
             ) : (
@@ -273,6 +305,14 @@ export const TitleScreen: React.FC<Props> = ({
                       ? `Buy ${selectedKit.name} (${selectedPrice} Coins)`
                       : `${selectedKit.name} Locked (${selectedPrice} Coins)`}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  data-open-online="true"
+                  onClick={onOpenOnlineModal}
+                  className="rounded-xl border border-sky-400/70 bg-sky-500/20 px-5 py-3.5 font-display text-base font-extrabold text-sky-200 shadow-lg hover:bg-sky-500/30 whitespace-nowrap"
+                >
+                  Play Online
                 </button>
                 <button
                   type="button"

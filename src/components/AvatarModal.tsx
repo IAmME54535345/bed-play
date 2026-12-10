@@ -1,0 +1,595 @@
+import React, { useState } from 'react';
+import {
+  AVATAR_ACCESSORIES,
+  AVATAR_CAPES,
+  AVATAR_EYE_COLORS,
+  AVATAR_HAIR_COLORS,
+  AVATAR_HAIRSTYLES,
+  AVATAR_OUTFIT_COLORS,
+  AVATAR_OUTFITS,
+  AVATAR_PANTS_COLORS,
+  AVATAR_SKIN_TONES,
+  type AvatarConfig,
+  DEFAULT_AVATAR,
+  getCapeHex,
+  randomizeAvatarConfig,
+} from '../game/avatar';
+
+interface Props {
+  initialAvatar: AvatarConfig;
+  onClose: () => void;
+  onSave: (avatar: AvatarConfig) => void;
+}
+
+type PreviewAngle = 'front' | 'side' | 'back';
+
+export const AvatarMiniBadge: React.FC<{ avatar: AvatarConfig; size?: number }> = ({
+  avatar,
+  size = 28,
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    shapeRendering="crispEdges"
+    aria-hidden="true"
+  >
+    <rect x="4" y="6" width="16" height="15" rx="1.5" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.2" />
+    {avatar.hairStyle !== 'none' && (
+      <>
+        <rect x="4" y="5" width="16" height="5" fill={avatar.hairColor} />
+        {avatar.hairStyle === 'spiky' && (
+          <>
+            <rect x="6" y="3" width="3" height="2" fill={avatar.hairColor} />
+            <rect x="11" y="2" width="3" height="3" fill={avatar.hairColor} />
+            <rect x="15" y="3" width="3" height="2" fill={avatar.hairColor} />
+          </>
+        )}
+        {avatar.hairStyle === 'swept' && <rect x="4" y="9" width="6" height="3" fill={avatar.hairColor} />}
+        {avatar.hairStyle === 'long' && (
+          <>
+            <rect x="3" y="9" width="2.5" height="9" fill={avatar.hairColor} />
+            <rect x="18.5" y="9" width="2.5" height="9" fill={avatar.hairColor} />
+          </>
+        )}
+      </>
+    )}
+    {avatar.accessory === 'headband' && <rect x="4" y="8" width="16" height="2.4" fill="#ef4444" />}
+    {avatar.accessory === 'crown' && (
+      <path d="M5 5V1.5L8.5 3.5L12 1L15.5 3.5L19 1.5V5Z" fill="#facc15" stroke="#854d0e" strokeWidth="0.7" />
+    )}
+    {avatar.accessory === 'horns' && (
+      <>
+        <rect x="3" y="2" width="2.5" height="4.5" fill="#991b1b" />
+        <rect x="18.5" y="2" width="2.5" height="4.5" fill="#991b1b" />
+      </>
+    )}
+    {avatar.accessory === 'halo' && (
+      <ellipse cx="12" cy="2.2" rx="6" ry="1.3" fill="none" stroke="#fde047" strokeWidth="1.3" />
+    )}
+    <rect x="6.5" y="12.5" width="3" height="2.5" fill={avatar.eyeColor} />
+    <rect x="14.5" y="12.5" width="3" height="2.5" fill={avatar.eyeColor} />
+    <rect x="9.5" y="17.2" width="5" height="1.4" fill="#9a5c3c" opacity="0.65" />
+  </svg>
+);
+
+const AvatarPreviewSvg: React.FC<{ avatar: AvatarConfig; angle: PreviewAngle }> = ({
+  avatar,
+  angle,
+}) => {
+  const capeHex = getCapeHex(avatar.cape, avatar.primaryColor);
+
+  return (
+    <svg
+      width="180"
+      height="240"
+      viewBox="0 0 120 160"
+      shapeRendering="crispEdges"
+      aria-label={`Blocky avatar ${angle} preview`}
+    >
+      {/* Ground Shadow */}
+      <ellipse cx="60" cy="148" rx="30" ry="6" fill="rgba(2, 6, 23, 0.55)" />
+
+      {/* Back Cape (when angled back or side) */}
+      {capeHex && angle === 'front' && (
+        <rect x="38" y="54" width="44" height="58" rx="2" fill={capeHex} opacity="0.4" />
+      )}
+
+      {angle === 'front' && (
+        <>
+          {/* Legs */}
+          <rect x="44" y="102" width="15" height="42" fill={avatar.pantsColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="61" y="102" width="15" height="42" fill={avatar.pantsColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="44" y="136" width="15" height="8" fill="#0f172a" opacity="0.45" />
+          <rect x="61" y="136" width="15" height="8" fill="#0f172a" opacity="0.45" />
+
+          {/* Arms */}
+          <rect x="26" y="56" width="15" height="25" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="26" y="81" width="15" height="20" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="79" y="56" width="15" height="25" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="79" y="81" width="15" height="20" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+
+          {/* Torso */}
+          <rect x="41" y="56" width="38" height="46" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          {avatar.outfit === 'tunic' && (
+            <>
+              <rect x="52" y="56" width="16" height="8" fill={avatar.skinTone} />
+              <rect x="41" y="92" width="38" height="6" fill="#0f172a" opacity="0.55" />
+              <rect x="56" y="92" width="8" height="6" fill="#facc15" />
+            </>
+          )}
+          {avatar.outfit === 'hoodie' && (
+            <>
+              <rect x="52" y="57" width="3" height="14" fill="#f8fafc" />
+              <rect x="65" y="57" width="3" height="14" fill="#f8fafc" />
+              <rect x="47" y="80" width="26" height="14" fill="#0f172a" opacity="0.28" />
+            </>
+          )}
+          {avatar.outfit === 'knight' && (
+            <>
+              <rect x="41" y="56" width="38" height="10" fill="#cbd5e1" opacity="0.7" />
+              <rect x="55" y="68" width="10" height="14" fill="#facc15" />
+              <rect x="41" y="93" width="38" height="5" fill="#475569" />
+            </>
+          )}
+          {avatar.outfit === 'cyber' && (
+            <>
+              <rect x="41" y="56" width="38" height="46" fill="#0f172a" opacity="0.4" />
+              <rect x="53" y="67" width="14" height="14" fill="#38bdf8" stroke="#e0f2fe" strokeWidth="1.2" />
+              <rect x="43" y="90" width="34" height="4" fill="#38bdf8" />
+            </>
+          )}
+
+          {/* Head */}
+          <rect x="41" y="18" width="38" height="38" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+          {/* Eyes & Mouth */}
+          <rect x="47" y="34" width="6" height="6" fill="#ffffff" />
+          <rect x="49" y="34" width="4" height="6" fill={avatar.eyeColor} />
+          <rect x="67" y="34" width="6" height="6" fill="#ffffff" />
+          <rect x="67" y="34" width="4" height="6" fill={avatar.eyeColor} />
+          <rect x="54" y="46" width="12" height="3" fill="#8b5a3c" opacity="0.6" />
+
+          {/* Hair */}
+          {avatar.hairStyle !== 'none' && (
+            <>
+              <rect x="41" y="17" width="38" height="10" fill={avatar.hairColor} />
+              {avatar.hairStyle === 'spiky' && (
+                <>
+                  <rect x="44" y="10" width="7" height="7" fill={avatar.hairColor} />
+                  <rect x="56" y="8" width="8" height="9" fill={avatar.hairColor} />
+                  <rect x="68" y="11" width="7" height="6" fill={avatar.hairColor} />
+                </>
+              )}
+              {avatar.hairStyle === 'swept' && (
+                <>
+                  <rect x="41" y="25" width="17" height="6" fill={avatar.hairColor} />
+                  <rect x="41" y="27" width="6" height="10" fill={avatar.hairColor} />
+                </>
+              )}
+              {avatar.hairStyle === 'long' && (
+                <>
+                  <rect x="37" y="22" width="6" height="28" fill={avatar.hairColor} />
+                  <rect x="77" y="22" width="6" height="28" fill={avatar.hairColor} />
+                </>
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {angle === 'back' && (
+        <>
+          {/* Legs */}
+          <rect x="44" y="102" width="15" height="42" fill={avatar.pantsColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="61" y="102" width="15" height="42" fill={avatar.pantsColor} stroke="#0f172a" strokeWidth="1.5" />
+          {/* Arms */}
+          <rect x="26" y="56" width="15" height="25" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="26" y="81" width="15" height="20" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="79" y="56" width="15" height="25" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="79" y="81" width="15" height="20" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+          {/* Torso */}
+          <rect x="41" y="56" width="38" height="46" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          {/* Cape (Back view star feature!) */}
+          {capeHex && (
+            <>
+              <rect x="42" y="58" width="36" height="66" fill={capeHex} stroke="#0f172a" strokeWidth="1.5" />
+              <rect x="54" y="70" width="12" height="28" fill="#ffffff" opacity="0.2" />
+            </>
+          )}
+          {/* Head Back */}
+          <rect x="41" y="18" width="38" height="38" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+          {avatar.hairStyle !== 'none' && (
+            <>
+              <rect x="41" y="17" width="38" height="30" fill={avatar.hairColor} />
+              {avatar.hairStyle === 'spiky' && (
+                <>
+                  <rect x="44" y="10" width="7" height="7" fill={avatar.hairColor} />
+                  <rect x="56" y="8" width="8" height="9" fill={avatar.hairColor} />
+                  <rect x="68" y="11" width="7" height="6" fill={avatar.hairColor} />
+                </>
+              )}
+              {avatar.hairStyle === 'long' && (
+                <rect x="38" y="45" width="44" height="18" fill={avatar.hairColor} />
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {angle === 'side' && (
+        <>
+          {/* Cape */}
+          {capeHex && (
+            <path d="M46 58L28 120L40 122L54 64Z" fill={capeHex} stroke="#0f172a" strokeWidth="1.5" />
+          )}
+          {/* Leg */}
+          <rect x="51" y="102" width="18" height="42" fill={avatar.pantsColor} stroke="#0f172a" strokeWidth="1.5" />
+          {/* Torso + Arm */}
+          <rect x="48" y="56" width="24" height="46" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="52" y="58" width="16" height="24" fill={avatar.primaryColor} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="52" y="82" width="16" height="20" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+          {/* Head */}
+          <rect x="43" y="18" width="36" height="38" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.5" />
+          <rect x="70" y="34" width="6" height="6" fill="#ffffff" />
+          <rect x="72" y="34" width="4" height="6" fill={avatar.eyeColor} />
+          {avatar.hairStyle !== 'none' && (
+            <>
+              <rect x="43" y="17" width="36" height="10" fill={avatar.hairColor} />
+              <rect x="43" y="25" width="14" height="22" fill={avatar.hairColor} />
+              {avatar.hairStyle === 'spiky' && (
+                <>
+                  <rect x="48" y="10" width="8" height="7" fill={avatar.hairColor} />
+                  <rect x="61" y="9" width="9" height="8" fill={avatar.hairColor} />
+                </>
+              )}
+              {avatar.hairStyle === 'long' && (
+                <rect x="40" y="24" width="14" height="36" fill={avatar.hairColor} />
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {/* Accessories overlay */}
+      {avatar.accessory === 'headband' && (
+        <rect
+          x={angle === 'side' ? 43 : 41}
+          y="25"
+          width={angle === 'side' ? 36 : 38}
+          height="5"
+          fill="#ef4444"
+          stroke="#7f1d1d"
+          strokeWidth="0.8"
+        />
+      )}
+      {avatar.accessory === 'crown' && (
+        <path
+          d={
+            angle === 'side'
+              ? 'M45 18V8L54 13L62 7L70 13L77 8V18Z'
+              : 'M43 18V7L52 13L60 6L68 13L77 7V18Z'
+          }
+          fill="#facc15"
+          stroke="#854d0e"
+          strokeWidth="1.5"
+        />
+      )}
+      {avatar.accessory === 'horns' && (
+        <>
+          <path d="M41 24L33 10L44 17Z" fill="#991b1b" stroke="#0f172a" strokeWidth="1.2" />
+          {angle !== 'side' && (
+            <path d="M79 24L87 10L76 17Z" fill="#991b1b" stroke="#0f172a" strokeWidth="1.2" />
+          )}
+        </>
+      )}
+      {avatar.accessory === 'halo' && (
+        <ellipse
+          cx="60"
+          cy="10"
+          rx="18"
+          ry="3.5"
+          fill="none"
+          stroke="#fde047"
+          strokeWidth="2.8"
+        />
+      )}
+    </svg>
+  );
+};
+
+export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave }) => {
+  const [draft, setDraft] = useState<AvatarConfig>(() => ({ ...initialAvatar }));
+  const [angle, setAngle] = useState<PreviewAngle>('front');
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'rgba(6, 10, 20, 0.84)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="avatar-modal-title"
+    >
+      <div className="w-full max-w-4xl rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl text-slate-100 max-h-[92vh] overflow-y-auto">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+          <div>
+            <h2 id="avatar-modal-title" className="font-display text-2xl font-bold text-white">
+              Customize Your Avatar
+            </h2>
+            <p className="text-sm text-slate-400">
+              Updates your 3rd-person warrior & 1st-person sleeve live across every match.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
+          >
+            Cancel
+          </button>
+        </div>
+
+        <div className="mt-5 grid gap-6 md:grid-cols-[240px_1fr]">
+          {/* Left Column: Live Turntable Preview */}
+          <div className="flex flex-col items-center justify-between rounded-xl border border-slate-800 bg-slate-950/90 p-4">
+            <div className="flex w-full items-center justify-center gap-1.5">
+              {(['front', 'side', 'back'] as PreviewAngle[]).map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  onClick={() => setAngle(a)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold capitalize transition-colors ${
+                    angle === a
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {a}
+                </button>
+              ))}
+            </div>
+
+            <div className="my-3 flex items-center justify-center">
+              <AvatarPreviewSvg avatar={draft} angle={angle} />
+            </div>
+
+            <div className="flex w-full gap-2">
+              <button
+                type="button"
+                onClick={() => setDraft(randomizeAvatarConfig())}
+                className="flex-1 rounded-lg border border-sky-500/40 bg-sky-500/15 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+              >
+                Randomize
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraft({ ...DEFAULT_AVATAR })}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+
+          {/* Right Column: Style Controls */}
+          <div className="space-y-4">
+            {/* Skin Tone & Eye Color */}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Skin Tone</span>
+                <div className="flex flex-wrap gap-2">
+                  {AVATAR_SKIN_TONES.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      title={s.label}
+                      aria-label={`Skin tone ${s.label}`}
+                      onClick={() => setDraft((d) => ({ ...d, skinTone: s.hex }))}
+                      className={`h-7 w-7 rounded-md border-2 transition-transform ${
+                        draft.skinTone === s.hex ? 'border-white scale-110' : 'border-slate-700'
+                      }`}
+                      style={{ backgroundColor: s.hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-300 mb-2">Eye Color</span>
+                <div className="flex flex-wrap gap-2">
+                  {AVATAR_EYE_COLORS.map((e) => (
+                    <button
+                      key={e.id}
+                      type="button"
+                      title={e.label}
+                      aria-label={`Eye color ${e.label}`}
+                      onClick={() => setDraft((d) => ({ ...d, eyeColor: e.hex }))}
+                      className={`h-7 w-7 rounded-md border-2 transition-transform ${
+                        draft.eyeColor === e.hex ? 'border-white scale-110' : 'border-slate-700'
+                      }`}
+                      style={{ backgroundColor: e.hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Hairstyle + Hair Color */}
+            <div>
+              <span className="block text-xs font-semibold text-slate-300 mb-2">Hairstyle</span>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                {AVATAR_HAIRSTYLES.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, hairStyle: h.id }))}
+                    className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                      draft.hairStyle === h.id
+                        ? 'border-amber-400 bg-slate-800 text-amber-300'
+                        : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    {h.label}
+                  </button>
+                ))}
+              </div>
+              {draft.hairStyle !== 'none' && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-medium text-slate-400 mr-1">Hair Color:</span>
+                  {AVATAR_HAIR_COLORS.map((hc) => (
+                    <button
+                      key={hc.id}
+                      type="button"
+                      title={hc.label}
+                      aria-label={`Hair color ${hc.label}`}
+                      onClick={() => setDraft((d) => ({ ...d, hairColor: hc.hex }))}
+                      className={`h-6 w-6 rounded-md border-2 ${
+                        draft.hairColor === hc.hex ? 'border-white scale-110' : 'border-slate-700'
+                      }`}
+                      style={{ backgroundColor: hc.hex }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Headgear */}
+            <div>
+              <span className="block text-xs font-semibold text-slate-300 mb-2">
+                Headgear & Crown
+              </span>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                {AVATAR_ACCESSORIES.map((acc) => (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, accessory: acc.id }))}
+                    className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                      draft.accessory === acc.id
+                        ? 'border-amber-400 bg-slate-800 text-amber-300'
+                        : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    {acc.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Outfit Style & Colors */}
+            <div>
+              <span className="block text-xs font-semibold text-slate-300 mb-2">Outfit Style</span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {AVATAR_OUTFITS.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, outfit: o.id }))}
+                    className={`rounded-lg border p-2.5 text-left transition-colors ${
+                      draft.outfit === o.id
+                        ? 'border-amber-400 bg-slate-800'
+                        : 'border-slate-800 bg-slate-950 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-white">{o.label}</div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">{o.desc}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-400 mb-1.5">
+                    Outfit & Sleeve Color
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {AVATAR_OUTFIT_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        title={c.label}
+                        aria-label={`Outfit color ${c.label}`}
+                        onClick={() => setDraft((d) => ({ ...d, primaryColor: c.hex }))}
+                        className={`h-6 w-6 rounded-md border-2 ${
+                          draft.primaryColor === c.hex ? 'border-white scale-110' : 'border-slate-700'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-400 mb-1.5">
+                    Pants Color
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {AVATAR_PANTS_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        title={c.label}
+                        aria-label={`Pants color ${c.label}`}
+                        onClick={() => setDraft((d) => ({ ...d, pantsColor: c.hex }))}
+                        className={`h-6 w-6 rounded-md border-2 ${
+                          draft.pantsColor === c.hex ? 'border-white scale-110' : 'border-slate-700'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Cape */}
+            <div>
+              <span className="block text-xs font-semibold text-slate-300 mb-2">
+                Back Cape {draft.cape !== 'none' && '(Switch to Back view to inspect)'}
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {AVATAR_CAPES.map((cp) => (
+                  <button
+                    key={cp.id}
+                    type="button"
+                    onClick={() => {
+                      setDraft((d) => ({ ...d, cape: cp.id }));
+                      if (cp.id !== 'none') setAngle('back');
+                    }}
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                      draft.cape === cp.id
+                        ? 'border-amber-400 bg-slate-800 text-amber-300'
+                        : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <span
+                      className="h-3.5 w-3.5 rounded-sm border border-slate-600 shrink-0"
+                      style={{ backgroundColor: cp.hex ?? 'transparent' }}
+                    />
+                    <span>{cp.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-6 flex items-center justify-end gap-3 border-t border-slate-800 pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-avatar-save="true"
+            onClick={() => onSave(draft)}
+            className="rounded-lg bg-amber-500 px-6 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400"
+          >
+            Save & Equip Avatar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

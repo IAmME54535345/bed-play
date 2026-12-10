@@ -26,12 +26,37 @@ export function voxelKey(x: number, y: number, z: number): string {
 }
 
 export function parseVoxelKey(key: string): { x: number; y: number; z: number } {
-  const [x, y, z] = key.split(',').map(Number);
-  return { x, y, z };
+  const c1 = key.indexOf(',');
+  const c2 = key.indexOf(',', c1 + 1);
+  return {
+    x: Number(key.slice(0, c1)),
+    y: Number(key.slice(c1 + 1, c2)),
+    z: Number(key.slice(c2 + 1)),
+  };
 }
 
 export function inBounds(x: number, y: number, z: number): boolean {
   return x >= 0 && x < MAP_WIDTH && y >= 0 && y < MAP_HEIGHT_Y && z >= 0 && z < MAP_DEPTH;
+}
+
+export function isOpaqueVoxel(blk: VoxelBlock | undefined): boolean {
+  return Boolean(blk && blk.kind !== 'glass' && blk.kind !== 'ladder' && !blk.bedTeam);
+}
+
+export function isVoxelOccluded(
+  voxels: Map<string, VoxelBlock>,
+  gx: number,
+  gy: number,
+  gz: number,
+): boolean {
+  return (
+    isOpaqueVoxel(voxels.get(`${gx + 1},${gy},${gz}`)) &&
+    isOpaqueVoxel(voxels.get(`${gx - 1},${gy},${gz}`)) &&
+    isOpaqueVoxel(voxels.get(`${gx},${gy + 1},${gz}`)) &&
+    isOpaqueVoxel(voxels.get(`${gx},${gy - 1},${gz}`)) &&
+    isOpaqueVoxel(voxels.get(`${gx},${gy},${gz + 1}`)) &&
+    isOpaqueVoxel(voxels.get(`${gx},${gy},${gz - 1}`))
+  );
 }
 
 export function setProtectedBlock(

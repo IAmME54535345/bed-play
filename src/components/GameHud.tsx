@@ -28,7 +28,7 @@ const ARMOR_POINTS: Record<ArmorTier, number> = {
 
 const toRoman = (n: number): string => (n === 1 ? 'I' : n === 2 ? 'II' : n === 3 ? 'III' : `${n}`);
 
-const SlotGlyph: React.FC<{ slot: HotbarSlot }> = ({ slot }) => {
+const SlotGlyph: React.FC<{ slot: HotbarSlot; teamColor: string }> = ({ slot, teamColor }) => {
   const kind: ItemSlotKind = slot.kind;
   const tierCol = TIER_COLORS[slot.tier ?? 'wood'] ?? '#f8fafc';
 
@@ -114,7 +114,7 @@ const SlotGlyph: React.FC<{ slot: HotbarSlot }> = ({ slot }) => {
     }
     const col =
       kind === 'block_wool'
-        ? '#ef4444'
+        ? teamColor
         : kind === 'block_clay'
           ? '#fb7185'
           : kind === 'block_wood'
@@ -261,7 +261,7 @@ const ArmorIcon: React.FC<{ filled: boolean }> = ({ filled }) => (
   </svg>
 );
 
-export const GameHud: React.FC<Props> = ({
+export const GameHud: React.FC<Props> = React.memo(({
   hud,
   muted,
   onSelectSlot,
@@ -271,7 +271,7 @@ export const GameHud: React.FC<Props> = ({
   onToggleMute,
   onTogglePause,
 }) => {
-  const redTeam = hud.teams.find((t) => t.id === 'red')!;
+  const myTeam = hud.teams.find((t) => t.id === hud.localTeam) ?? hud.teams[0];
   const eventMins = String(Math.floor(hud.nextEventIn / 60)).padStart(2, '0');
   const eventSecs = String(hud.nextEventIn % 60).padStart(2, '0');
 
@@ -328,8 +328,17 @@ export const GameHud: React.FC<Props> = ({
           hud.jumpBoostTimer > 0 ||
           hud.invisTimer > 0 ||
           hud.magicMilkTimer > 0 ||
+          hud.regenTimer > 0 ||
           hud.miningFatigueTimer > 0) && (
           <div className="mt-1 flex flex-wrap gap-1.5">
+            {hud.regenTimer > 0 && (
+              <span
+                className="rounded border border-emerald-400/60 px-2 py-0.5 font-mono-num text-[11px] font-bold text-emerald-300"
+                style={{ backgroundColor: 'rgba(8, 14, 28, 0.84)' }}
+              >
+                Regen II {hud.regenTimer}s
+              </span>
+            )}
             {hud.speedBoostTimer > 0 && (
               <span
                 className="rounded border border-sky-400/50 px-2 py-0.5 font-mono-num text-[11px] font-bold text-sky-300"
@@ -495,6 +504,12 @@ export const GameHud: React.FC<Props> = ({
         <div className="text-center font-display text-sm font-extrabold tracking-wider text-yellow-300">
           BED WARS
         </div>
+        {hud.onlineRoomCode && (
+          <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono-num text-sky-300">
+            <span>ROOM {hud.onlineRoomCode}</span>
+            {typeof hud.pingMs === 'number' && <span>{hud.pingMs}ms</span>}
+          </div>
+        )}
         <div className="mt-1 border-b border-slate-700/70 pb-1.5 text-[11px] text-slate-200">
           <div className="flex items-center justify-between">
             <span className="truncate font-semibold">{hud.nextEventName}</span>
@@ -518,7 +533,7 @@ export const GameHud: React.FC<Props> = ({
                 <span className={`font-semibold ${t.eliminated ? 'text-slate-500 line-through' : 'text-slate-100'}`}>
                   {t.name}
                 </span>
-                {t.id === 'red' && (
+                {t.id === hud.localTeam && (
                   <span className="text-[10px] font-bold text-slate-400">(YOU)</span>
                 )}
               </div>
@@ -689,14 +704,19 @@ export const GameHud: React.FC<Props> = ({
             {hud.sprinting && (
               <span className="rounded bg-emerald-400/85 px-1.5 py-0.5 text-slate-950">SPRINT</span>
             )}
+            {hud.passiveRegenActive && (
+              <span className="rounded bg-emerald-500/85 px-1.5 py-0.5 text-slate-950">
+                +REGEN
+              </span>
+            )}
             {hud.rageStacks > 0 && (
               <span className="rounded bg-rose-500/85 px-1.5 py-0.5 text-white">
                 RAGE x{hud.rageStacks}
               </span>
             )}
-            {redTeam.traps.length > 0 && (
+            {myTeam.traps.length > 0 && (
               <span className="rounded border border-sky-400/50 bg-slate-900/90 px-1.5 py-0.5 text-sky-300">
-                Traps {redTeam.traps.length}/3
+                Traps {myTeam.traps.length}/3
               </span>
             )}
           </div>
@@ -758,7 +778,7 @@ export const GameHud: React.FC<Props> = ({
                 <span className="absolute left-1 top-0 font-mono-num text-[9px] text-slate-500">
                   {idx + 1}
                 </span>
-                {slot && <SlotGlyph slot={slot} />}
+                {slot && <SlotGlyph slot={slot} teamColor={myTeam.color} />}
                 {slot && slot.count > 1 && (
                   <span className="absolute bottom-0 right-1 font-mono-num text-[11px] font-extrabold text-white hud-text-stroke">
                     {slot.count}
@@ -771,4 +791,4 @@ export const GameHud: React.FC<Props> = ({
       </div>
     </div>
   );
-};
+});

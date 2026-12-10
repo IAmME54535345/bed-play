@@ -188,6 +188,8 @@ export function createActorFromKit(
     magicMilkTimer: 0,
     slowTimer: 0,
     arrowRegenTimer: 0,
+    regenTimer: 0,
+    outOfCombatTimer: 4.0,
     wallet: { iron: 0, gold: 0, diamond: 0, emerald: 0 },
     hotbar: [
       {
@@ -325,7 +327,44 @@ export function applyDamageToActor(target: Actor, amount: number): number {
   }
   target.hp = Math.max(0, target.hp - remaining);
   target.hitFlashTimer = 0.12;
+  target.outOfCombatTimer = 0;
   return amount;
+}
+
+export function stepActorRegeneration(
+  actor: Actor,
+  hasHealPoolNearBed: boolean,
+  dt: number,
+): { healed: number; passiveActive: boolean; regenActive: boolean } {
+  if (!actor.alive) {
+    return { healed: 0, passiveActive: false, regenActive: false };
+  }
+  const prevOut = actor.outOfCombatTimer;
+  actor.outOfCombatTimer += dt;
+  const prevHp = actor.hp;
+  const regenActive = actor.regenTimer > 0;
+  let healGain = 0;
+
+  if (regenActive) {
+    const activeSec = Math.min(dt, actor.regenTimer);
+    actor.regenTimer = Math.max(0, actor.regenTimer - dt);
+    healGain += 4.5 * activeSec; // Regen II from Golden Apple or Healing Totem
+  } else if (actor.outOfCombatTimer > 4.0) {
+    const passiveSec = prevOut >= 4.0 ? dt : actor.outOfCombatTimer - 4.0;
+    healGain += 2.0 * passiveSec; // Natural out-of-combat passive regeneration
+  }
+
+  if (hasHealPoolNearBed) {
+    healGain += 4.0 * dt; // Base Heal Pool diamond upgrade
+  }
+
+  if (healGain > 0 && actor.hp < actor.maxHp) {
+    actor.hp = Math.min(actor.maxHp, actor.hp + healGain);
+  }
+  const healed = Math.max(0, actor.hp - prevHp);
+  const passiveActive =
+    actor.hp < actor.maxHp && (regenActive || actor.outOfCombatTimer >= 4.0 || hasHealPoolNearBed);
+  return { healed, passiveActive, regenActive };
 }
 
 export function blockKindFromSlot(kind: ItemSlotKind): BlockKind | null {
@@ -497,6 +536,8 @@ export function handleActorDeath(
   victim.jumpBoostTimer = 0;
   victim.miningFatigueTimer = 0;
   victim.magicMilkTimer = 0;
+  victim.regenTimer = 0;
+  victim.outOfCombatTimer = 4.0;
 
   const team = teams[victim.team];
   const finalKill = !team.bedAlive;

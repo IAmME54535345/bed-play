@@ -25,6 +25,12 @@ import {
   SPRITE_STICK,
   SPRITE_SWORD,
 } from './items3d';
+import {
+  type AvatarAccessoryId,
+  type AvatarConfig,
+  type AvatarHairStyleId,
+  getCapeHex,
+} from './avatar';
 import { createMinecraftTextures, type MinecraftTextures } from './textures3d';
 import type { ArmorTier, BlockKind, ItemSlotKind, ResourceType, SwordTier, ToolTier } from './types';
 
@@ -89,7 +95,11 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createTextSprite(text: string, colorHex: string): THREE.Sprite {
+export function createTextSprite(
+  text: string,
+  colorHex: string,
+  assets?: SharedAssets3D,
+): THREE.Sprite {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 64;
@@ -109,6 +119,10 @@ export function createTextSprite(text: string, colorHex: string): THREE.Sprite {
     transparent: true,
     depthWrite: false,
   });
+  if (assets) {
+    assets.textures.push(tex);
+    assets.materials.push(mat);
+  }
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(1.38, 0.35, 1);
   return sprite;
@@ -141,15 +155,14 @@ export function createSharedAssets3D(
   const oakLogSideMat = std(mcTex.oakLogSide);
   const oakLogTopMat = std(mcTex.oakLogTop);
 
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
     map: mcTex.glass,
     roughness: 0.14,
-    metalness: 0.05,
-    transmission: isSoftwareGl ? 0 : 0.65,
+    metalness: 0.18,
     transparent: true,
-    opacity: isSoftwareGl ? 0.62 : 0.9,
-    ior: 1.5,
+    opacity: 0.58,
+    depthWrite: false,
   });
   materials.push(glassMat);
 
@@ -750,7 +763,11 @@ export function createNpcModel(
 
   group.userData = { headPivot, armsPivot };
 
-  const label = createTextSprite(isShop ? 'ITEM SHOP' : 'UPGRADES', isShop ? '#fde047' : '#38bdf8');
+  const label = createTextSprite(
+    isShop ? 'ITEM SHOP' : 'UPGRADES',
+    isShop ? '#fde047' : '#38bdf8',
+    assets,
+  );
   label.position.set(0, 2.2, 0);
   group.add(label);
 
@@ -802,6 +819,7 @@ export function createForgeModel(
     const label = createTextSprite(
       type === 'diamond' ? 'DIAMOND' : 'EMERALD',
       type === 'diamond' ? '#38bdf8' : '#34d399',
+      assets,
     );
     label.position.set(0, 2.25, 0);
     group.add(label);
@@ -826,10 +844,19 @@ export interface ActorModelRig {
   weaponItem: THREE.Mesh;
   chestArmor: THREE.Mesh;
   helmetCap: THREE.Mesh;
+  torsoTrim: THREE.Mesh;
+  capePivot: THREE.Group;
+  hairGroups: Record<Exclude<AvatarHairStyleId, 'none'>, THREE.Group>;
+  accessoryGroups: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Group>;
   armorMat: THREE.MeshStandardMaterial;
   blockMat: THREE.MeshStandardMaterial;
   tunicMat: THREE.MeshStandardMaterial;
+  trimMat: THREE.MeshStandardMaterial;
+  pantsMat: THREE.MeshStandardMaterial;
   headMat: THREE.MeshStandardMaterial;
+  eyeMat: THREE.MeshStandardMaterial;
+  hairMat: THREE.MeshStandardMaterial;
+  capeMat: THREE.MeshStandardMaterial;
   shadowDisc: THREE.Mesh;
   hpBarBg: THREE.Mesh;
   hpBarFill: THREE.Mesh;
@@ -854,6 +881,7 @@ export function createActorModelRig(
 
   const tunicColor = isGolem ? 0xcbd5e1 : new THREE.Color(teamColor).getHex();
   const tunicMat = new THREE.MeshStandardMaterial({ color: tunicColor, roughness: 0.78 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55 });
   const armorMat = new THREE.MeshStandardMaterial({
     color: ARMOR_TIER_HEX.leather,
     roughness: 0.32,
@@ -868,12 +896,47 @@ export function createActorModelRig(
     color: isGolem ? 0x94a3b8 : 0xfde68a,
     roughness: 0.7,
   });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 });
+  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.85 });
+  const capeMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.75 });
+  const goldHatMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.3,
+    metalness: 0.65,
+  });
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.7 });
+  const hornMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 });
+  const haloMat = new THREE.MeshStandardMaterial({
+    color: 0xfde047,
+    emissive: 0xfacc15,
+    emissiveIntensity: 0.8,
+    roughness: 0.25,
+  });
+
   const hpFillMat = new THREE.MeshBasicMaterial({
     color: isPlayer ? 0x22c55e : new THREE.Color(teamColor).getHex(),
   });
   const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-  assets.materials.push(tunicMat, armorMat, blockMat, headMat, darkMat, hpFillMat, hpBgMat);
+  assets.materials.push(
+    tunicMat,
+    trimMat,
+    armorMat,
+    blockMat,
+    headMat,
+    pantsMat,
+    eyeMat,
+    scleraMat,
+    hairMat,
+    capeMat,
+    goldHatMat,
+    bandMat,
+    hornMat,
+    haloMat,
+    hpFillMat,
+    hpBgMat,
+  );
 
   // Contact shadow disc
   const shadowGeo = new THREE.CircleGeometry(isGolem ? 0.56 : 0.42, 14);
@@ -886,22 +949,37 @@ export function createActorModelRig(
   // Legs (height 0.68)
   const legGeo = new THREE.BoxGeometry(0.22, 0.68, 0.24);
   assets.geometries.push(legGeo);
-  const leftLeg = new THREE.Mesh(legGeo, darkMat);
+  const leftLeg = new THREE.Mesh(legGeo, pantsMat);
   leftLeg.position.set(-0.12, 0.34, 0);
-  const rightLeg = new THREE.Mesh(legGeo, darkMat);
+  const rightLeg = new THREE.Mesh(legGeo, pantsMat);
   rightLeg.position.set(0.12, 0.34, 0);
   bodyGroup.add(leftLeg, rightLeg);
 
-  // Torso (height 0.66) + Armor chestplate
+  // Torso (height 0.66) + Outfit Trim + Armor chestplate
   const torsoGeo = new THREE.BoxGeometry(0.5, 0.66, 0.26);
+  const trimGeo = new THREE.BoxGeometry(0.22, 0.22, 0.275);
   const chestGeo = new THREE.BoxGeometry(0.55, 0.62, 0.31);
-  assets.geometries.push(torsoGeo, chestGeo);
+  assets.geometries.push(torsoGeo, trimGeo, chestGeo);
   const torso = new THREE.Mesh(torsoGeo, tunicMat);
   torso.position.set(0, 1.01, 0);
   torso.castShadow = true;
+  const torsoTrim = new THREE.Mesh(trimGeo, trimMat);
+  torsoTrim.position.set(0, 1.02, 0);
   const chestArmor = new THREE.Mesh(chestGeo, armorMat);
   chestArmor.position.set(0, 1.02, 0);
-  bodyGroup.add(torso, chestArmor);
+  bodyGroup.add(torso, torsoTrim, chestArmor);
+
+  // Back Cape Pivot
+  const capePivot = new THREE.Group();
+  capePivot.position.set(0, 1.32, 0.145);
+  const capeGeo = new THREE.BoxGeometry(0.46, 0.84, 0.045);
+  assets.geometries.push(capeGeo);
+  const capeMesh = new THREE.Mesh(capeGeo, capeMat);
+  capeMesh.position.set(0, -0.43, 0.025);
+  capeMesh.castShadow = true;
+  capePivot.add(capeMesh);
+  capePivot.visible = false;
+  bodyGroup.add(capePivot);
 
   // Head Group (faces -Z)
   const headGroup = new THREE.Group();
@@ -910,34 +988,170 @@ export function createActorModelRig(
 
   const headGeo = new THREE.BoxGeometry(0.46, 0.46, 0.46);
   const helmetGeo = new THREE.BoxGeometry(0.5, 0.16, 0.5);
-  const eyeGeo = new THREE.BoxGeometry(0.08, 0.07, 0.04);
-  assets.geometries.push(headGeo, helmetGeo, eyeGeo);
+  const scleraGeo = new THREE.BoxGeometry(0.1, 0.075, 0.03);
+  const eyeGeo = new THREE.BoxGeometry(0.065, 0.072, 0.038);
+  assets.geometries.push(headGeo, helmetGeo, scleraGeo, eyeGeo);
 
   const head = new THREE.Mesh(headGeo, headMat);
   head.position.set(0, 0.23, 0);
   head.castShadow = true;
   const helmetCap = new THREE.Mesh(helmetGeo, armorMat);
-  helmetCap.position.set(0, 0.42, 0);
-  const eyeL = new THREE.Mesh(eyeGeo, darkMat);
-  eyeL.position.set(-0.11, 0.24, -0.23);
-  const eyeR = new THREE.Mesh(eyeGeo, darkMat);
-  eyeR.position.set(0.11, 0.24, -0.23);
-  headGroup.add(head, helmetCap, eyeL, eyeR);
+  helmetCap.position.set(0, 0.41, 0);
 
-  // Left arm
-  const armGeo = new THREE.BoxGeometry(0.2, 0.62, 0.22);
-  assets.geometries.push(armGeo);
-  const leftArm = new THREE.Mesh(armGeo, tunicMat);
-  leftArm.position.set(-0.36, 1.02, 0);
+  const scleraL = new THREE.Mesh(scleraGeo, scleraMat);
+  scleraL.position.set(-0.115, 0.24, -0.222);
+  const scleraR = new THREE.Mesh(scleraGeo, scleraMat);
+  scleraR.position.set(0.115, 0.24, -0.222);
+  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeL.position.set(-0.1, 0.24, -0.228);
+  const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeR.position.set(0.1, 0.24, -0.228);
+  headGroup.add(head, helmetCap, scleraL, scleraR, eyeL, eyeR);
+
+  // Hairstyles (attached to headGroup)
+  const hairTopGeo = new THREE.BoxGeometry(0.49, 0.1, 0.49);
+  const hairBackGeo = new THREE.BoxGeometry(0.49, 0.34, 0.1);
+  const hairSpikeGeo = new THREE.BoxGeometry(0.12, 0.14, 0.12);
+  const hairFringeGeo = new THREE.BoxGeometry(0.26, 0.08, 0.06);
+  const hairSideLockGeo = new THREE.BoxGeometry(0.08, 0.34, 0.2);
+  const hairLongBackGeo = new THREE.BoxGeometry(0.48, 0.42, 0.09);
+  assets.geometries.push(
+    hairTopGeo,
+    hairBackGeo,
+    hairSpikeGeo,
+    hairFringeGeo,
+    hairSideLockGeo,
+    hairLongBackGeo,
+  );
+
+  const makeBaseHair = () => {
+    const g = new THREE.Group();
+    const top = new THREE.Mesh(hairTopGeo, hairMat);
+    top.position.set(0, 0.44, 0);
+    const back = new THREE.Mesh(hairBackGeo, hairMat);
+    back.position.set(0, 0.25, 0.21);
+    g.add(top, back);
+    g.visible = false;
+    headGroup.add(g);
+    return g;
+  };
+
+  const classicHair = makeBaseHair();
+  const spikyHair = makeBaseHair();
+  for (const [sx, sy, sz, rx] of [
+    [-0.14, 0.52, -0.06, -0.25],
+    [0.14, 0.52, -0.06, -0.25],
+    [0, 0.54, -0.08, -0.2],
+    [-0.09, 0.51, 0.1, 0.25],
+    [0.09, 0.51, 0.1, 0.25],
+  ]) {
+    const sp = new THREE.Mesh(hairSpikeGeo, hairMat);
+    sp.position.set(sx, sy, sz);
+    sp.rotation.x = rx;
+    spikyHair.add(sp);
+  }
+  const sweptHair = makeBaseHair();
+  const fringe = new THREE.Mesh(hairFringeGeo, hairMat);
+  fringe.position.set(-0.1, 0.37, -0.23);
+  fringe.rotation.z = 0.22;
+  sweptHair.add(fringe);
+
+  const longHair = makeBaseHair();
+  const longBack = new THREE.Mesh(hairLongBackGeo, hairMat);
+  longBack.position.set(0, 0.02, 0.21);
+  const lockL = new THREE.Mesh(hairSideLockGeo, hairMat);
+  lockL.position.set(-0.24, 0.2, 0.04);
+  const lockR = new THREE.Mesh(hairSideLockGeo, hairMat);
+  lockR.position.set(0.24, 0.2, 0.04);
+  longHair.add(longBack, lockL, lockR);
+
+  const hairGroups: Record<Exclude<AvatarHairStyleId, 'none'>, THREE.Group> = {
+    classic: classicHair,
+    spiky: spikyHair,
+    swept: sweptHair,
+    long: longHair,
+  };
+
+  // Headgear / Accessories (sits cleanly above helmetCap at y >= 0.49 or wraps brow)
+  const crownBandGeo = new THREE.BoxGeometry(0.49, 0.09, 0.49);
+  const crownProngGeo = new THREE.BoxGeometry(0.08, 0.11, 0.08);
+  const headbandGeo = new THREE.BoxGeometry(0.49, 0.075, 0.49);
+  const hornGeo = new THREE.BoxGeometry(0.08, 0.2, 0.08);
+  const haloGeo = new THREE.TorusGeometry(0.22, 0.035, 8, 20);
+  haloGeo.rotateX(Math.PI / 2);
+  assets.geometries.push(crownBandGeo, crownProngGeo, headbandGeo, hornGeo, haloGeo);
+
+  const crownGroup = new THREE.Group();
+  const cBase = new THREE.Mesh(crownBandGeo, goldHatMat);
+  cBase.position.set(0, 0.5, 0);
+  crownGroup.add(cBase);
+  for (const [px, pz] of [
+    [-0.17, -0.17],
+    [0.17, -0.17],
+    [-0.17, 0.17],
+    [0.17, 0.17],
+    [0, -0.18],
+  ]) {
+    const pr = new THREE.Mesh(crownProngGeo, goldHatMat);
+    pr.position.set(px, 0.58, pz);
+    crownGroup.add(pr);
+  }
+  crownGroup.visible = false;
+  headGroup.add(crownGroup);
+
+  const headbandGroup = new THREE.Group();
+  const hb = new THREE.Mesh(headbandGeo, bandMat);
+  hb.position.set(0, 0.34, 0);
+  headbandGroup.add(hb);
+  headbandGroup.visible = false;
+  headGroup.add(headbandGroup);
+
+  const hornsGroup = new THREE.Group();
+  const hornL = new THREE.Mesh(hornGeo, hornMat);
+  hornL.position.set(-0.22, 0.51, -0.05);
+  hornL.rotation.set(-0.25, 0, 0.38);
+  const hornR = new THREE.Mesh(hornGeo, hornMat);
+  hornR.position.set(0.22, 0.51, -0.05);
+  hornR.rotation.set(-0.25, 0, -0.38);
+  hornsGroup.add(hornL, hornR);
+  hornsGroup.visible = false;
+  headGroup.add(hornsGroup);
+
+  const haloGroup = new THREE.Group();
+  const haloMesh = new THREE.Mesh(haloGeo, haloMat);
+  haloMesh.position.set(0, 0.6, 0);
+  haloGroup.add(haloMesh);
+  haloGroup.visible = false;
+  headGroup.add(haloGroup);
+
+  const accessoryGroups: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Group> = {
+    crown: crownGroup,
+    headband: headbandGroup,
+    horns: hornsGroup,
+    halo: haloGroup,
+  };
+
+  // Left arm (sleeve + skin hand)
+  const sleeveArmGeo = new THREE.BoxGeometry(0.2, 0.36, 0.22);
+  const handArmGeo = new THREE.BoxGeometry(0.195, 0.26, 0.215);
+  assets.geometries.push(sleeveArmGeo, handArmGeo);
+  const leftArm = new THREE.Mesh(sleeveArmGeo, tunicMat);
+  leftArm.position.set(-0.36, 1.15, 0);
+  const leftHand = new THREE.Mesh(handArmGeo, headMat);
+  leftHand.position.set(0, -0.31, 0);
+  leftArm.add(leftHand);
   bodyGroup.add(leftArm);
 
-  // Right arm pivot
+  // Right arm pivot (sleeve + skin hand)
   const rightArm = new THREE.Group();
   rightArm.position.set(0.36, 1.24, 0);
   bodyGroup.add(rightArm);
-  const rArmMesh = new THREE.Mesh(armGeo, tunicMat);
-  rArmMesh.position.set(0, -0.24, -0.06);
+  const rArmMesh = new THREE.Mesh(sleeveArmGeo, tunicMat);
+  rArmMesh.position.set(0, -0.11, -0.03);
   rArmMesh.rotation.x = 0.4;
+  const rHandMesh = new THREE.Mesh(handArmGeo, headMat);
+  rHandMesh.position.set(0, -0.31, 0);
+  rArmMesh.add(rHandMesh);
   rightArm.add(rArmMesh);
 
   // 3rd-person Held Minecraft Voxel Sword / Stick
@@ -1016,14 +1230,73 @@ export function createActorModelRig(
     weaponItem,
     chestArmor,
     helmetCap,
+    torsoTrim,
+    capePivot,
+    hairGroups,
+    accessoryGroups,
     armorMat,
     blockMat,
     tunicMat,
+    trimMat,
+    pantsMat,
     headMat,
+    eyeMat,
+    hairMat,
+    capeMat,
     shadowDisc,
     hpBarBg,
     hpBarFill,
   };
+}
+
+export function applyAvatarToActorRig(
+  rig: ActorModelRig,
+  avatar: AvatarConfig,
+  teamColor: string,
+): void {
+  rig.headMat.color.set(avatar.skinTone);
+  rig.eyeMat.color.set(avatar.eyeColor);
+  rig.tunicMat.color.set(avatar.primaryColor);
+  rig.pantsMat.color.set(avatar.pantsColor);
+  rig.hairMat.color.set(avatar.hairColor);
+
+  // Outfit trim color/emissive
+  if (avatar.outfit === 'cyber') {
+    rig.trimMat.color.set('#38bdf8');
+    rig.trimMat.emissive.set('#0284c7');
+    rig.trimMat.emissiveIntensity = 0.7;
+    rig.torsoTrim.scale.set(0.75, 0.75, 1);
+  } else if (avatar.outfit === 'knight') {
+    rig.trimMat.color.set('#cbd5e1');
+    rig.trimMat.emissive.setHex(0x000000);
+    rig.trimMat.emissiveIntensity = 0;
+    rig.torsoTrim.scale.set(1.1, 0.85, 1);
+  } else if (avatar.outfit === 'hoodie') {
+    rig.trimMat.color.set('#f8fafc');
+    rig.trimMat.emissive.setHex(0x000000);
+    rig.trimMat.emissiveIntensity = 0;
+    rig.torsoTrim.scale.set(0.85, 0.45, 1);
+  } else {
+    rig.trimMat.color.set('#facc15');
+    rig.trimMat.emissive.setHex(0x000000);
+    rig.trimMat.emissiveIntensity = 0;
+    rig.torsoTrim.scale.set(0.45, 0.45, 1);
+  }
+
+  for (const [key, g] of Object.entries(rig.hairGroups)) {
+    g.visible = avatar.hairStyle === key;
+  }
+  for (const [key, g] of Object.entries(rig.accessoryGroups)) {
+    g.visible = avatar.accessory === key;
+  }
+
+  const capeHex = getCapeHex(avatar.cape, teamColor);
+  if (capeHex) {
+    rig.capePivot.visible = true;
+    rig.capeMat.color.set(capeHex);
+  } else {
+    rig.capePivot.visible = false;
+  }
 }
 
 export function syncActorEquipmentVisuals(
@@ -1178,6 +1451,8 @@ export interface FirstPersonViewModel {
   swingPivot: THREE.Group;
   itemPivot: THREE.Group;
   armMesh: THREE.Mesh;
+  skinMat: THREE.MeshStandardMaterial;
+  sleeveMat: THREE.MeshStandardMaterial;
   swordGroup: THREE.Group;
   swordMesh: THREE.Mesh;
   toolGroup: THREE.Group;
@@ -1204,11 +1479,10 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
   swingPivot.add(itemPivot);
 
   const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: assets.mcTex.villagerSkin,
+    color: 0xf3c69f,
     roughness: 0.78,
   });
-  const sleeveMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.85 });
+  const sleeveMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.85 });
   const blockMat = new THREE.MeshStandardMaterial({
     color: 0xef4444,
     map: assets.mcTex.wool,
@@ -1300,6 +1574,8 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
     swingPivot,
     itemPivot,
     armMesh,
+    skinMat,
+    sleeveMat,
     swordGroup,
     swordMesh,
     toolGroup,
@@ -1314,6 +1590,11 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
     blockMat,
     lastBowPull: -1,
   };
+}
+
+export function applyAvatarToViewModel(vm: FirstPersonViewModel, avatar: AvatarConfig): void {
+  vm.skinMat.color.set(avatar.skinTone);
+  vm.sleeveMat.color.set(avatar.primaryColor);
 }
 
 export function createCloudCluster(assets: SharedAssets3D): THREE.Group {
