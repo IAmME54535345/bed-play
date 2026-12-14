@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ArmorTier, ItemSlotKind, SwordTier, ToolTier } from './types';
+import type { ArmorTier, ItemSlotKind, ResourceType, SwordTier, ToolTier } from './types';
 
 export type HeldCategory =
   | 'sword'
@@ -20,6 +20,8 @@ export type HeldCategory =
   | 'golem_egg'
   | 'popup_tower'
   | 'arrow'
+  | 'ore_ingot'
+  | 'ore_gem'
   | 'none';
 
 export function classifyHeldItem(kind: ItemSlotKind | undefined): HeldCategory {
@@ -31,6 +33,8 @@ export function classifyHeldItem(kind: ItemSlotKind | undefined): HeldCategory {
   if (kind === 'shears') return 'shears';
   if (kind === 'void_bow') return 'bow';
   if (kind === 'arrow') return 'arrow';
+  if (kind === 'ore_iron' || kind === 'ore_gold') return 'ore_ingot';
+  if (kind === 'ore_diamond' || kind === 'ore_emerald') return 'ore_gem';
   if (kind === 'block_ladder') return 'ladder';
   if (kind.startsWith('block_')) return 'block';
   if (kind === 'tnt') return 'tnt';
@@ -353,6 +357,63 @@ export const SPRITE_LADDER: string[] = [
   '................',
 ];
 
+export const SPRITE_INGOT: string[] = [
+  '................',
+  '................',
+  '........OOOOO...',
+  '......OOHHHHBO..',
+  '....OOHHHBBBBDO.',
+  '...OHHHBBBBBBDO.',
+  '..OHHBBBBMMMDBO.',
+  '..OBBBBMMMMMDDO.',
+  '..OBBMMMMMMMDDO.',
+  '..OMMMMMMMMDDDO.',
+  '..OMMMMMDDDDDO..',
+  '...ODDDDDDDOO...',
+  '....OOOOOOO.....',
+  '................',
+  '................',
+  '................',
+];
+
+export const SPRITE_DIAMOND: string[] = [
+  '................',
+  '.....OOOOOO.....',
+  '....OHHHHHBO....',
+  '...OHWWBBBBBO...',
+  '..OHWWBBBBBBDO..',
+  '..OBBBBBBBBBDO..',
+  '..OBBBHHBBBBDO..',
+  '..OBBHHHBBBBDO..',
+  '..OBBBBBBBBBDO..',
+  '..OBBBBBBBDDDO..',
+  '...OBBBBBDDDO...',
+  '....OBBDDDDO....',
+  '.....OODDDO.....',
+  '.......OOO......',
+  '................',
+  '................',
+];
+
+export const SPRITE_EMERALD: string[] = [
+  '................',
+  '......OOOO......',
+  '....OOHHHHOO....',
+  '...OHWWBBBBOO...',
+  '...OHWBBBBBBDO..',
+  '..OHHBBBBBBBDO..',
+  '..OBBBHHBBBBDO..',
+  '..OBBHHHBBBBDO..',
+  '..OBBBBBBBDDDO..',
+  '..OBBBBBDDDDDO..',
+  '...OBBDDDDDDO...',
+  '...OODDDDDDOO...',
+  '....OODDDDOO....',
+  '......OOOO......',
+  '................',
+  '................',
+];
+
 const _tmpColor = new THREE.Color();
 
 interface FaceDef {
@@ -642,6 +703,43 @@ export function buildItemPalette(
   }
 }
 
+export function buildOrePalette(resource: ResourceType): Record<string, number> {
+  switch (resource) {
+    case 'iron':
+      return {
+        O: 0x334155,
+        H: 0xffffff,
+        B: 0xe2e8f0,
+        M: 0xcbd5e1,
+        D: 0x64748b,
+      };
+    case 'gold':
+      return {
+        O: 0x713f12,
+        H: 0xfef9c3,
+        B: 0xfacc15,
+        M: 0xeab308,
+        D: 0xa16207,
+      };
+    case 'diamond':
+      return {
+        O: 0x0e4f5c,
+        W: 0xffffff,
+        H: 0xa5f3fc,
+        B: 0x22d3ee,
+        D: 0x0891b2,
+      };
+    case 'emerald':
+      return {
+        O: 0x064e3b,
+        W: 0xffffff,
+        H: 0xa7f3d0,
+        B: 0x10b981,
+        D: 0x047857,
+      };
+  }
+}
+
 export interface ViewModelAnimInput {
   category: HeldCategory;
   timeSec: number;
@@ -690,7 +788,7 @@ export function computeViewModelPose(a: ViewModelAnimInput): ViewModelPose {
   const equipDip = equipT * equipT;
 
   let rootX = 0.45 + walkBobX;
-  let rootY = -0.37 - walkBobY + idleSwayY - equipDip * 0.34;
+  let rootY = -0.37 - walkBobY + idleSwayY - equipDip * 0.18;
   let rootZ = -0.62;
 
   let pivotRotX = -equipDip * 0.48;
@@ -830,6 +928,15 @@ export function computeViewModelPose(a: ViewModelAnimInput): ViewModelPose {
       pivotRotY = actionT * 0.24;
       itemExtraPosZ = -actionT * 0.11;
       itemExtraPosY = -actionT * 0.05;
+    }
+  } else if (a.category === 'ore_ingot' || a.category === 'ore_gem') {
+    itemExtraPosY = Math.sin(a.timeSec * 3.0) * 0.01;
+    itemExtraRotY = Math.sin(a.timeSec * 1.7) * 0.14;
+    itemExtraRotZ = a.category === 'ore_gem' ? Math.cos(a.timeSec * 2.1) * 0.06 : 0;
+    if (swingArc > 0) {
+      pivotRotX = -swingArc * 0.65;
+      pivotRotZ = swingArc * 0.22;
+      itemExtraPosZ = -swingArc * 0.09;
     }
   }
 

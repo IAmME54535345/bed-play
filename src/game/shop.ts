@@ -11,6 +11,7 @@ import type {
   TrapId,
   Wallet,
 } from './types';
+import { isOreSlotKind, syncOreHotbarSlots } from './rules';
 
 export const SHOP_ITEMS: ShopItem[] = [
   // Blocks
@@ -479,6 +480,11 @@ export const ITEM_LABELS: Record<ItemSlotKind, string> = {
   block_glass: 'Blast Glass',
   block_obsidian: 'Obsidian',
   block_ladder: 'Ladder',
+  block_stone_bricks: 'Stone Bricks',
+  block_oak_log: 'Oak Timber',
+  block_quartz: 'Royal Quartz',
+  block_gold: 'Gold Block',
+  block_lantern: 'Lantern',
   fireball: 'Fireball',
   tnt: 'TNT',
   golden_apple: 'Golden Apple',
@@ -490,6 +496,10 @@ export const ITEM_LABELS: Record<ItemSlotKind, string> = {
   ender_pearl: 'Ender Pearl',
   popup_tower: 'Pop-Up Tower',
   golem_egg: 'Iron Golem',
+  ore_iron: 'Iron Ingot',
+  ore_gold: 'Gold Ingot',
+  ore_diamond: 'Diamond',
+  ore_emerald: 'Emerald',
 };
 
 export function canAfford(wallet: Wallet, resource: keyof Wallet, amount: number): boolean {
@@ -523,7 +533,19 @@ export function addHotbarItem(
       return true;
     }
   }
-  const emptyIdx = actor.hotbar.findIndex((s) => s === null);
+  let emptyIdx = actor.hotbar.findIndex((s) => s === null);
+  if (emptyIdx === -1 && !isOreSlotKind(kind)) {
+    // Move an ore stack out of hotbar (still preserved in wallet & Backpack UI) so gear purchases succeed
+    const orePriority: ItemSlotKind[] = ['ore_iron', 'ore_gold', 'ore_diamond', 'ore_emerald'];
+    for (const oreKind of orePriority) {
+      const idx = actor.hotbar.findIndex((s) => s?.kind === oreKind);
+      if (idx !== -1) {
+        actor.hotbar[idx] = null;
+        emptyIdx = idx;
+        break;
+      }
+    }
+  }
   if (emptyIdx === -1) return false;
   actor.hotbar[emptyIdx] = {
     kind,
@@ -554,6 +576,7 @@ export function purchaseShopItem(
     } else {
       addHotbarItem(actor, 'pickaxe', 1, info.next);
     }
+    syncOreHotbarSlots(actor);
     return { ok: true };
   }
 
@@ -573,6 +596,7 @@ export function purchaseShopItem(
     } else {
       addHotbarItem(actor, 'axe', 1, info.next);
     }
+    syncOreHotbarSlots(actor);
     return { ok: true };
   }
 
@@ -586,6 +610,7 @@ export function purchaseShopItem(
     }
     actor.wallet[item.costResource] -= item.costAmount;
     actor.armorTier = item.armorTier;
+    syncOreHotbarSlots(actor);
     return { ok: true };
   }
 
@@ -601,6 +626,7 @@ export function purchaseShopItem(
       swordSlot.label =
         item.swordTier.charAt(0).toUpperCase() + item.swordTier.slice(1) + ' Sword';
     }
+    syncOreHotbarSlots(actor);
     return { ok: true };
   }
 
@@ -611,6 +637,7 @@ export function purchaseShopItem(
     actor.wallet[item.costResource] -= item.costAmount;
     actor.hasShears = true;
     addHotbarItem(actor, 'shears', 1);
+    syncOreHotbarSlots(actor);
     return { ok: true };
   }
 
@@ -621,6 +648,11 @@ export function purchaseShopItem(
       if (existingBow && actor.bowPower >= targetPower) {
         return { ok: false, reason: 'Already own equal or stronger Bow' };
       }
+      const hasSlotOrOre =
+        Boolean(existingBow) || actor.hotbar.some((s) => s === null || isOreSlotKind(s.kind));
+      if (!hasSlotOrOre) {
+        return { ok: false, reason: 'Hotbar is full (9 slots)' };
+      }
       actor.wallet[item.costResource] -= item.costAmount;
       actor.bowPower = Math.max(actor.bowPower, targetPower);
       if (existingBow) {
@@ -628,6 +660,7 @@ export function purchaseShopItem(
       } else {
         addHotbarItem(actor, 'void_bow', 1);
       }
+      syncOreHotbarSlots(actor);
       return { ok: true };
     }
 
@@ -636,12 +669,13 @@ export function purchaseShopItem(
       qty = Math.ceil(qty * 1.25);
     }
     const existing = actor.hotbar.find((s) => s && s.kind === item.slotKind);
-    const hasEmpty = actor.hotbar.some((s) => s === null);
-    if (!existing && !hasEmpty) {
+    const hasEmptyOrOre = actor.hotbar.some((s) => s === null || isOreSlotKind(s.kind));
+    if (!existing && !hasEmptyOrOre) {
       return { ok: false, reason: 'Hotbar is full (9 slots)' };
     }
     actor.wallet[item.costResource] -= item.costAmount;
     addHotbarItem(actor, item.slotKind, qty);
+    syncOreHotbarSlots(actor);
     return { ok: true };
   }
 

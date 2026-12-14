@@ -1,23 +1,32 @@
 import React from 'react';
-import type { ArmorTier, HotbarSlot, HudSnapshot, ItemSlotKind } from '../game/types';
+import { canRoleAdminBan, type PrivilegeRole } from '../game/admin';
+import { type ControllerStatus, getControllerButtonLabels } from '../game/gamepad';
+import { GAME_MODES, MAP_THEMES } from '../game/map';
+import { getRankFromPoints, RANKED_REQUIRED_WINS, type RankProfile } from '../game/rank';
+import { getCameraPerspectiveLabel, MATCH_DURATION_SECONDS } from '../game/rules';
+import { formatKeyCode, type GameSettings } from '../game/settings';
+import type { ArmorTier, HudSnapshot } from '../game/types';
+import { OreIconSvg, SlotGlyph } from './ItemIcons';
+import { RankEmblemSvg } from './RankBadge';
 
 interface Props {
   hud: HudSnapshot;
+  settings: GameSettings;
+  rankProfile: RankProfile;
+  isRanked: boolean;
+  privilegeRole?: PrivilegeRole;
+  controllerStatus: ControllerStatus;
   muted: boolean;
+  musicEnabled: boolean;
   onSelectSlot: (idx: number) => void;
   onTriggerAbility: () => void;
-  onOpenShop: (mode: 'items' | 'upgrades') => void;
+  onOpenShop: (mode: 'items' | 'upgrades' | 'inventory' | 'settings') => void;
+  onOpenAdmin?: () => void;
   onToggleCamera: () => void;
+  onToggleMusic: () => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
 }
-
-const TIER_COLORS: Record<string, string> = {
-  wood: '#b45309',
-  stone: '#94a3b8',
-  iron: '#f8fafc',
-  diamond: '#22d3ee',
-};
 
 const ARMOR_POINTS: Record<ArmorTier, number> = {
   leather: 4,
@@ -27,210 +36,6 @@ const ARMOR_POINTS: Record<ArmorTier, number> = {
 };
 
 const toRoman = (n: number): string => (n === 1 ? 'I' : n === 2 ? 'II' : n === 3 ? 'III' : `${n}`);
-
-const SlotGlyph: React.FC<{ slot: HotbarSlot; teamColor: string }> = ({ slot, teamColor }) => {
-  const kind: ItemSlotKind = slot.kind;
-  const tierCol = TIER_COLORS[slot.tier ?? 'wood'] ?? '#f8fafc';
-
-  if (kind === 'sword') {
-    return (
-      <svg width="24" height="24" viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
-        <rect x="12" y="1" width="3" height="3" fill={tierCol} />
-        <rect x="10" y="3" width="3" height="3" fill={tierCol} />
-        <rect x="8" y="5" width="3" height="3" fill={tierCol} />
-        <rect x="6" y="7" width="3" height="3" fill={tierCol} />
-        <rect x="13" y="1" width="1" height="1" fill="#ffffff" opacity="0.65" />
-        <rect x="11" y="3" width="1" height="1" fill="#ffffff" opacity="0.55" />
-        <rect x="9" y="5" width="1" height="1" fill="#ffffff" opacity="0.55" />
-        <rect x="4" y="7" width="2" height="2" fill="#78350f" />
-        <rect x="7" y="10" width="2" height="2" fill="#78350f" />
-        <rect x="5" y="9" width="2" height="2" fill="#b45309" />
-        <rect x="3" y="11" width="2" height="2" fill="#92400e" />
-        <rect x="1" y="13" width="2" height="2" fill="#78350f" />
-      </svg>
-    );
-  }
-  if (kind === 'knockback_stick') {
-    return (
-      <svg width="24" height="24" viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
-        <rect x="11" y="2" width="2" height="2" fill="#c084fc" />
-        <rect x="9" y="4" width="2" height="2" fill="#b45309" />
-        <rect x="7" y="6" width="2" height="2" fill="#92400e" />
-        <rect x="5" y="8" width="2" height="2" fill="#b45309" />
-        <rect x="3" y="10" width="2" height="2" fill="#92400e" />
-        <rect x="2" y="12" width="2" height="2" fill="#78350f" />
-      </svg>
-    );
-  }
-  if (kind === 'pickaxe') {
-    return (
-      <svg width="24" height="24" viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
-        <rect x="5" y="1" width="6" height="2" fill={tierCol} />
-        <rect x="3" y="2" width="3" height="2" fill={tierCol} />
-        <rect x="11" y="2" width="2" height="3" fill={tierCol} />
-        <rect x="12" y="4" width="2" height="4" fill={tierCol} />
-        <rect x="9" y="5" width="2" height="2" fill="#92400e" />
-        <rect x="7" y="7" width="2" height="2" fill="#92400e" />
-        <rect x="5" y="9" width="2" height="2" fill="#92400e" />
-        <rect x="3" y="11" width="2" height="2" fill="#78350f" />
-        <rect x="2" y="13" width="2" height="2" fill="#78350f" />
-      </svg>
-    );
-  }
-  if (kind === 'axe') {
-    return (
-      <svg width="24" height="24" viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
-        <rect x="8" y="1" width="5" height="2" fill={tierCol} />
-        <rect x="7" y="3" width="6" height="3" fill={tierCol} />
-        <rect x="11" y="6" width="2" height="2" fill={tierCol} />
-        <rect x="8" y="6" width="2" height="2" fill="#92400e" />
-        <rect x="6" y="8" width="2" height="2" fill="#92400e" />
-        <rect x="4" y="10" width="2" height="2" fill="#92400e" />
-        <rect x="2" y="12" width="2" height="3" fill="#78350f" />
-      </svg>
-    );
-  }
-  if (kind === 'shears') {
-    return (
-      <svg width="24" height="24" viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
-        <rect x="10" y="1" width="3" height="3" fill="#e2e8f0" />
-        <rect x="8" y="3" width="3" height="3" fill="#cbd5e1" />
-        <rect x="11" y="5" width="3" height="3" fill="#e2e8f0" />
-        <rect x="9" y="7" width="3" height="2" fill="#cbd5e1" />
-        <rect x="4" y="6" width="3" height="3" fill="#64748b" />
-        <rect x="2" y="8" width="3" height="3" fill="#475569" />
-        <rect x="6" y="9" width="3" height="3" fill="#64748b" />
-        <rect x="4" y="12" width="3" height="2" fill="#475569" />
-      </svg>
-    );
-  }
-  if (kind.startsWith('block_')) {
-    if (kind === 'block_ladder') {
-      return (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M7 4V20M17 4V20M7 8H17M7 12H17M7 16H17" stroke="#d97706" strokeWidth="2.4" strokeLinecap="round" />
-        </svg>
-      );
-    }
-    const col =
-      kind === 'block_wool'
-        ? teamColor
-        : kind === 'block_clay'
-          ? '#fb7185'
-          : kind === 'block_wood'
-            ? '#d97706'
-            : kind === 'block_endstone'
-              ? '#fde047'
-              : kind === 'block_glass'
-                ? '#7dd3fc'
-                : '#312e81';
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="4" y="4" width="16" height="16" rx="2" fill={col} stroke="#0f172a" strokeWidth="1.8" />
-        <rect x="7" y="7" width="10" height="5" fill="rgba(255,255,255,0.22)" />
-      </svg>
-    );
-  }
-  if (kind === 'void_bow') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M5 19C5 11.5 11.5 5 19 5" stroke="#b45309" strokeWidth="2.6" strokeLinecap="round" />
-        <line x1="5.5" y1="18.5" x2="18.5" y2="5.5" stroke="#cbd5e1" strokeWidth="1.4" />
-        <path d="M8 16L19 5M19 5H15M19 5V9" stroke="#f8fafc" strokeWidth="1.8" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (kind === 'arrow') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M5 19L19 5" stroke="#92400e" strokeWidth="2.2" strokeLinecap="round" />
-        <path d="M19 5L14 6L18 10Z" fill="#cbd5e1" />
-        <path d="M4 20L7 17" stroke="#f8fafc" strokeWidth="2.6" />
-      </svg>
-    );
-  }
-  if (kind === 'fireball') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="7" fill="#f97316" stroke="#0f172a" strokeWidth="1.5" />
-        <circle cx="12" cy="12" r="3.5" fill="#fef08a" />
-      </svg>
-    );
-  }
-  if (kind === 'tnt') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="4" y="4" width="16" height="16" rx="1.5" fill="#dc2626" stroke="#0f172a" strokeWidth="1.6" />
-        <rect x="4" y="9" width="16" height="6" fill="#f8fafc" />
-        <text x="12" y="13.8" textAnchor="middle" fill="#0f172a" fontSize="5.2" fontWeight="bold">TNT</text>
-      </svg>
-    );
-  }
-  if (kind === 'golden_apple') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="13" r="6.5" fill="#facc15" stroke="#0f172a" strokeWidth="1.5" />
-        <path d="M12 6.5V4" stroke="#78350f" strokeWidth="2" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (kind === 'potion_speed' || kind === 'potion_jump' || kind === 'potion_invis') {
-    const col =
-      kind === 'potion_speed' ? '#38bdf8' : kind === 'potion_jump' ? '#4ade80' : '#cbd5e1';
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="9" y="3" width="6" height="4" rx="1" fill="#92400e" />
-        <circle cx="12" cy="14" r="6.5" fill={col} stroke="#0f172a" strokeWidth="1.5" />
-        <circle cx="10" cy="12" r="1.8" fill="#ffffff" opacity="0.6" />
-      </svg>
-    );
-  }
-  if (kind === 'magic_milk') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M6 7H18L16.5 19H7.5L6 7Z" fill="#f8fafc" stroke="#475569" strokeWidth="1.6" />
-        <path d="M7 10H17" stroke="#cbd5e1" strokeWidth="1.6" />
-      </svg>
-    );
-  }
-  if (kind === 'bridge_egg') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <ellipse cx="12" cy="12.5" rx="5.5" ry="7" fill="#fef3c7" stroke="#0f172a" strokeWidth="1.5" />
-      </svg>
-    );
-  }
-  if (kind === 'ender_pearl') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="7" fill="#0d9488" stroke="#0f172a" strokeWidth="1.5" />
-        <circle cx="10" cy="10" r="2.2" fill="#99f6e4" />
-      </svg>
-    );
-  }
-  if (kind === 'popup_tower') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="6" y="7" width="12" height="13" fill="#e2e8f0" stroke="#0f172a" strokeWidth="1.5" />
-        <path d="M5 7H8V5H10.5V7H13.5V5H16V7H19" stroke="#ef4444" strokeWidth="2.2" />
-      </svg>
-    );
-  }
-  if (kind === 'golem_egg') {
-    return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <ellipse cx="12" cy="12.5" rx="6" ry="7.5" fill="#cbd5e1" stroke="#0f172a" strokeWidth="1.5" />
-        <circle cx="10" cy="11" r="1.4" fill="#ef4444" />
-        <circle cx="14" cy="13" r="1.2" fill="#22c55e" />
-      </svg>
-    );
-  }
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="5" y="5" width="14" height="14" rx="3" fill="#38bdf8" stroke="#0f172a" strokeWidth="1.5" />
-    </svg>
-  );
-};
 
 const HeartIcon: React.FC<{ state: 'full' | 'half' | 'empty' | 'gold' }> = ({ state }) => {
   const path =
@@ -263,17 +68,34 @@ const ArmorIcon: React.FC<{ filled: boolean }> = ({ filled }) => (
 
 export const GameHud: React.FC<Props> = React.memo(({
   hud,
+  settings,
+  rankProfile,
+  isRanked,
+  privilegeRole = 'player',
+  controllerStatus,
   muted,
+  musicEnabled,
   onSelectSlot,
   onTriggerAbility,
   onOpenShop,
+  onOpenAdmin,
   onToggleCamera,
+  onToggleMusic,
   onToggleMute,
   onTogglePause,
 }) => {
+  const padLabels = getControllerButtonLabels(controllerStatus.brand);
+  const rank = getRankFromPoints(rankProfile.points);
+  const camKey = formatKeyCode(settings.keybinds.camera);
+  const invKey = formatKeyCode(settings.keybinds.inventory);
+  const skillKey = formatKeyCode(settings.keybinds.ability);
+  const muteKey = formatKeyCode(settings.keybinds.mute);
   const myTeam = hud.teams.find((t) => t.id === hud.localTeam) ?? hud.teams[0];
   const eventMins = String(Math.floor(hud.nextEventIn / 60)).padStart(2, '0');
   const eventSecs = String(hud.nextEventIn % 60).padStart(2, '0');
+  const timeLeft = Math.max(0, MATCH_DURATION_SECONDS - hud.matchTime);
+  const leftMins = String(Math.floor(timeLeft / 60)).padStart(2, '0');
+  const leftSecs = String(timeLeft % 60).padStart(2, '0');
 
   const skillReady = hud.kitCooldown <= 0;
   const skillProgress =
@@ -389,52 +211,93 @@ export const GameHud: React.FC<Props> = React.memo(({
           className="flex items-center gap-3 rounded-xl border border-slate-700/80 px-3 py-1.5 shadow-lg"
           style={{ backgroundColor: 'rgba(8, 14, 28, 0.86)' }}
         >
-          <div className="flex items-center gap-1.5" title="Iron">
-            <span className="h-2.5 w-2.5 rounded-sm bg-slate-200 border border-slate-500 inline-block" />
+          <div className="flex items-center gap-1.5" title="Iron Ingots">
+            <OreIconSvg resource="iron" size={16} />
             <span className="font-mono-num text-xs font-bold text-slate-100">{hud.wallet.iron}</span>
           </div>
-          <div className="flex items-center gap-1.5" title="Gold">
-            <span className="h-2.5 w-2.5 rounded-sm bg-yellow-400 border border-amber-700 inline-block" />
+          <div className="flex items-center gap-1.5" title="Gold Ingots">
+            <OreIconSvg resource="gold" size={16} />
             <span className="font-mono-num text-xs font-bold text-yellow-300">{hud.wallet.gold}</span>
           </div>
           <div className="flex items-center gap-1.5" title="Diamonds">
-            <span className="h-2.5 w-2.5 rotate-45 bg-sky-400 border border-sky-700 inline-block" />
+            <OreIconSvg resource="diamond" size={16} />
             <span className="font-mono-num text-xs font-bold text-sky-300">{hud.wallet.diamond}</span>
           </div>
           <div className="flex items-center gap-1.5" title="Emeralds">
-            <span className="h-2.5 w-2.5 rotate-45 bg-emerald-400 border border-emerald-700 inline-block" />
+            <OreIconSvg resource="emerald" size={16} />
             <span className="font-mono-num text-xs font-bold text-emerald-300">{hud.wallet.emerald}</span>
           </div>
         </div>
 
+        {(() => {
+          const persp = getCameraPerspectiveLabel(hud.cameraMode);
+          return (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-perspective-toggle="true"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleCamera();
+              }}
+              aria-label={`Perspective: ${persp.full} [${camKey}]`}
+              title={`Cycle Perspective (${persp.full}) [${camKey}]`}
+              className="rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-800 whitespace-nowrap"
+            >
+              {persp.short} [{camKey}]
+            </button>
+          );
+        })()}
+
         <button
           type="button"
           tabIndex={-1}
           onClick={(e) => {
             e.currentTarget.blur();
-            onToggleCamera();
+            onOpenShop('inventory');
           }}
-          aria-label="Toggle Camera Perspective [F5]"
+          aria-label={`Open Inventory Editor [${invKey}]`}
           className="rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-800 whitespace-nowrap"
         >
-          {hud.cameraMode === 'first_person' ? '1st [F5]' : '3rd [F5]'}
+          Inventory [{invKey}]
         </button>
 
         <button
           type="button"
           tabIndex={-1}
+          disabled={!hud.nearShop}
           onClick={(e) => {
             e.currentTarget.blur();
             onOpenShop('items');
           }}
-          aria-label="Open Item Shop [B]"
+          title={hud.nearShop ? 'Open Item Shop' : 'Shop is only usable at a base'}
+          aria-label="Open Item Shop (Base Only)"
           className={`rounded-xl border px-3 py-1.5 text-xs font-bold shadow-lg transition-colors whitespace-nowrap ${
             hud.nearShop
               ? 'border-amber-400 bg-amber-500 text-slate-950 hover:bg-amber-400'
-              : 'border-slate-700 bg-slate-900/90 text-slate-200 hover:bg-slate-800'
+              : 'border-slate-800 bg-slate-950/75 text-slate-500 opacity-60 cursor-not-allowed'
           }`}
         >
-          Shop [B]
+          Shop
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          disabled={!hud.nearShop}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenShop('upgrades');
+          }}
+          title={hud.nearShop ? 'Open Team Upgrades' : 'Upgrades are only usable at a base'}
+          aria-label="Open Team Upgrades (Base Only)"
+          className={`rounded-xl border px-3 py-1.5 text-xs font-bold shadow-lg transition-colors whitespace-nowrap ${
+            hud.nearShop
+              ? 'border-sky-400 bg-sky-500 text-slate-950 hover:bg-sky-400'
+              : 'border-slate-800 bg-slate-950/75 text-slate-500 opacity-60 cursor-not-allowed'
+          }`}
+        >
+          Upgrades
         </button>
 
         <button
@@ -442,16 +305,55 @@ export const GameHud: React.FC<Props> = React.memo(({
           tabIndex={-1}
           onClick={(e) => {
             e.currentTarget.blur();
-            onOpenShop('upgrades');
+            onOpenShop('settings');
           }}
-          aria-label="Open Team Upgrades [U]"
-          className={`rounded-xl border px-3 py-1.5 text-xs font-bold shadow-lg transition-colors whitespace-nowrap ${
-            hud.nearShop
-              ? 'border-sky-400 bg-sky-500 text-slate-950 hover:bg-sky-400'
-              : 'border-slate-700 bg-slate-900/90 text-slate-200 hover:bg-slate-800'
+          aria-label="Open Settings"
+          className="flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-800 whitespace-nowrap"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.82 1 1.48 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.22.4-1.51 1Z" />
+          </svg>
+          <span>Settings</span>
+        </button>
+
+        {canRoleAdminBan(privilegeRole) && onOpenAdmin && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-open-admin="true"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenAdmin();
+            }}
+            aria-label="Open Admin Console [F4]"
+            className="rounded-xl border border-rose-500/60 bg-slate-900/90 px-2.5 py-1.5 text-xs font-extrabold text-rose-200 hover:bg-slate-800 whitespace-nowrap"
+          >
+            Admin [F4]
+          </button>
+        )}
+
+        <button
+          type="button"
+          tabIndex={-1}
+          data-hud-music-toggle="true"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleMusic();
+          }}
+          aria-label={musicEnabled ? 'Disable Background Music' : 'Enable Background Music'}
+          className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
+            musicEnabled && !muted
+              ? 'border-sky-500/50 bg-slate-900/90 text-sky-300 hover:bg-slate-800'
+              : 'border-slate-700 bg-slate-900/90 text-slate-500 hover:bg-slate-800'
           }`}
         >
-          Upgrades [U]
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+            {(!musicEnabled || muted) && <line x1="3" y1="3" x2="21" y2="21" />}
+          </svg>
         </button>
 
         <button
@@ -461,7 +363,7 @@ export const GameHud: React.FC<Props> = React.memo(({
             e.currentTarget.blur();
             onToggleMute();
           }}
-          aria-label={muted ? 'Unmute Audio [M]' : 'Mute Audio [M]'}
+          aria-label={muted ? `Unmute Audio [${muteKey}]` : `Mute Audio [${muteKey}]`}
           className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-700 bg-slate-900/90 text-slate-200 hover:bg-slate-800"
         >
           {muted ? (
@@ -501,8 +403,17 @@ export const GameHud: React.FC<Props> = React.memo(({
         className="fixed right-3 top-16 w-48 rounded-lg border border-slate-700/80 px-3 py-2.5 text-xs shadow-xl"
         style={{ backgroundColor: 'rgba(8, 12, 24, 0.82)' }}
       >
-        <div className="text-center font-display text-sm font-extrabold tracking-wider text-yellow-300">
-          BED WARS
+        <div className="flex items-center justify-center gap-1.5 font-display text-sm font-extrabold tracking-wider text-yellow-300">
+          <span>BED WARS</span>
+          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-amber-300">
+            {GAME_MODES[hud.mode]?.shortLabel.toUpperCase() ?? 'SOLO'}
+          </span>
+        </div>
+        <div
+          className="mt-0.5 text-center text-[10px] font-bold truncate"
+          style={{ color: MAP_THEMES[hud.mapTheme]?.accentHex ?? '#38bdf8' }}
+        >
+          {hud.mapName}
         </div>
         {hud.onlineRoomCode && (
           <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono-num text-sky-300">
@@ -512,6 +423,21 @@ export const GameHud: React.FC<Props> = React.memo(({
         )}
         <div className="mt-1 border-b border-slate-700/70 pb-1.5 text-[11px] text-slate-200">
           <div className="flex items-center justify-between">
+            <span className="font-semibold text-slate-300">Match Clock</span>
+            <span
+              data-match-clock="true"
+              className={`font-mono-num font-bold ${
+                timeLeft <= 15
+                  ? 'text-rose-400'
+                  : timeLeft <= 60
+                    ? 'text-amber-300'
+                    : 'text-sky-300'
+              }`}
+            >
+              {leftMins}:{leftSecs}
+            </span>
+          </div>
+          <div className="mt-0.5 flex items-center justify-between">
             <span className="truncate font-semibold">{hud.nextEventName}</span>
             <span className="font-mono-num font-bold text-emerald-400">
               {eventMins}:{eventSecs}
@@ -520,6 +446,30 @@ export const GameHud: React.FC<Props> = React.memo(({
           <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
             <span>Dia {toRoman(hud.diamondTier)} · Em {toRoman(hud.emeraldTier)}</span>
             <span className="text-amber-300">{hud.kitName}</span>
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[10px]">
+            {isRanked ? (
+              <>
+                <span className="flex items-center gap-1 font-bold" style={{ color: rank.tier.glowHex }}>
+                  <RankEmblemSvg tier={rank.tier} size={14} />
+                  <span>{rank.tier.name}</span>
+                </span>
+                <span className="font-mono-num text-slate-300">
+                  {rank.isMaxTier && rank.unrealStanding
+                    ? `#${rank.unrealStanding}`
+                    : `${rank.percentInTier}%`}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="font-bold text-slate-300">Casual</span>
+                <span className="font-mono-num text-amber-300">
+                  {rankProfile.wins >= RANKED_REQUIRED_WINS
+                    ? 'Ranked Ready'
+                    : `Ranked ${rankProfile.wins}/${RANKED_REQUIRED_WINS}W`}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -600,62 +550,15 @@ export const GameHud: React.FC<Props> = React.memo(({
         </div>
       )}
 
-      {/* BOTTOM-LEFT TACTICAL ISLAND RADAR */}
-      <div
-        className="fixed bottom-3 left-3 hidden sm:block rounded-xl border border-slate-700/80 p-1.5 shadow-xl"
-        style={{ backgroundColor: 'rgba(8, 14, 28, 0.84)' }}
-        aria-label="Arena Minimap"
-      >
-        <svg width="112" height="112" viewBox="0 0 45 45" className="block rounded-lg bg-slate-950/90">
-          <rect x="2" y="2" width="11" height="11" rx="1" fill="#334155" />
-          <rect x="32" y="2" width="11" height="11" rx="1" fill="#334155" />
-          <rect x="32" y="32" width="11" height="11" rx="1" fill="#334155" />
-          <rect x="2" y="32" width="11" height="11" rx="1" fill="#334155" />
-          <rect x="20" y="6" width="5" height="5" rx="0.8" fill="#0ea5e9" opacity="0.55" />
-          <rect x="20" y="34" width="5" height="5" rx="0.8" fill="#0ea5e9" opacity="0.55" />
-          <rect x="6" y="20" width="5" height="5" rx="0.8" fill="#0ea5e9" opacity="0.55" />
-          <rect x="34" y="20" width="5" height="5" rx="0.8" fill="#0ea5e9" opacity="0.55" />
-          <rect x="19" y="19" width="7" height="7" rx="1" fill="#10b981" opacity="0.65" />
-
-          {hud.teams.map((t) =>
-            t.bedAlive ? (
-              <rect
-                key={`bed_${t.id}`}
-                x={t.bedTile.x - 1}
-                y={t.bedTile.z - 1}
-                width="2.5"
-                height="2.5"
-                rx="0.4"
-                fill={t.color}
-                stroke="#0f172a"
-                strokeWidth="0.4"
-              />
-            ) : null,
-          )}
-
-          {hud.minimapActors
-            .filter((a) => !a.invis || a.isPlayer)
-            .map((a, idx) => (
-              <circle
-                key={idx}
-                cx={a.tx}
-                cy={a.tz}
-                r={a.isPlayer ? 1.8 : 1.3}
-                fill={a.isPlayer ? '#ffffff' : a.color}
-                stroke="#0f172a"
-                strokeWidth="0.35"
-              />
-            ))}
-        </svg>
-      </div>
-
-      {/* BOTTOM-RIGHT NON-BLOCKING POINTER LOCK HINT */}
+      {/* BOTTOM-RIGHT NON-BLOCKING CONTROL HINT */}
       {!hud.pointerLocked && hud.shopMode === 'none' && (
         <div
           className="fixed bottom-3 right-3 hidden md:block rounded-lg border border-slate-700/70 px-2.5 py-1.5 text-[11px] text-slate-300"
           style={{ backgroundColor: 'rgba(8, 14, 28, 0.8)' }}
         >
-          Click canvas to lock mouse look · Arrows also turn
+          {controllerStatus.connected
+            ? `${padLabels.brandName}: L-Stick Move · R-Stick Aim · ${padLabels.confirm} Jump · ${padLabels.rt}/${padLabels.lt} Mine/Build · ${padLabels.lb}/${padLabels.rb} Slots · ${padLabels.alt} Inv · ${padLabels.special} Shop`
+            : 'Click canvas to lock mouse look · Arrows also turn'}
         </div>
       )}
 
@@ -731,7 +634,7 @@ export const GameHud: React.FC<Props> = React.memo(({
               e.currentTarget.blur();
               onTriggerAbility();
             }}
-            aria-label={`Activate ${hud.kitName} skill Q`}
+            aria-label={`Activate ${hud.kitName} skill ${skillKey}`}
             className="relative h-2.5 flex-1 overflow-hidden rounded-full border border-slate-950 bg-slate-900"
           >
             <div
@@ -747,7 +650,7 @@ export const GameHud: React.FC<Props> = React.memo(({
               skillReady ? 'text-lime-400' : 'text-amber-300'
             }`}
           >
-            [Q] {skillReady ? 'READY' : `${hud.kitCooldown.toFixed(1)}s`}
+            [{skillKey}] {skillReady ? 'READY' : `${hud.kitCooldown.toFixed(1)}s`}
           </span>
         </div>
 

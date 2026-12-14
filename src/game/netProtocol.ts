@@ -2,8 +2,10 @@ import type { AvatarConfig } from './avatar';
 import type {
   ArmorTier,
   BlockKind,
+  GameMode,
   HotbarSlot,
   KitConfig,
+  MapThemeId,
   Projectile,
   ResourceDrop,
   SwordTier,
@@ -38,6 +40,8 @@ export interface RoomChatMessage {
 export interface RoomSummary {
   code: string;
   hostName: string;
+  mode: GameMode;
+  mapTheme?: MapThemeId;
   playerCount: number;
   maxPlayers: number;
   visibility: RoomVisibility;
@@ -47,6 +51,8 @@ export interface RoomSummary {
 
 export interface RoomStatePayload {
   code: string;
+  mode: GameMode;
+  mapTheme?: MapThemeId;
   visibility: RoomVisibility;
   hostId: string;
   selfId: string;
@@ -115,6 +121,8 @@ export interface NetTeamSummary {
 
 export interface MatchStartedPayload {
   roomCode: string;
+  mode: GameMode;
+  mapTheme?: MapThemeId;
   selfId: string;
   localTeam: TeamId;
   actors: NetActorState[];
@@ -206,6 +214,8 @@ export type ClientToServerMsg =
   | {
       type: 'room:create';
       name: string;
+      mode: GameMode;
+      mapTheme?: MapThemeId;
       visibility: RoomVisibility;
       fillWithBots: boolean;
       kit: KitConfig;
@@ -221,11 +231,15 @@ export type ClientToServerMsg =
   | {
       type: 'room:quick_match';
       name: string;
+      mode: GameMode;
+      mapTheme?: MapThemeId;
       kit: KitConfig;
       avatar: AvatarConfig;
     }
   | { type: 'room:leave' }
   | { type: 'room:set_team'; team: TeamId }
+  | { type: 'room:set_mode'; mode: GameMode; mapTheme?: MapThemeId }
+  | { type: 'room:set_map'; mapTheme: MapThemeId }
   | { type: 'room:set_fill_bots'; fillWithBots: boolean }
   | { type: 'room:set_profile'; name: string; kit: KitConfig; avatar: AvatarConfig }
   | { type: 'room:chat'; text: string }
@@ -246,6 +260,7 @@ export type ClientToServerMsg =
   | { type: 'match:place_tnt'; x: number; y: number; z: number; slot: number }
   | { type: 'match:spawn_golem'; x: number; y: number; z: number; slot: number }
   | { type: 'match:consume'; slot: number }
+  | { type: 'match:swap_slot'; from: number; to: number }
   | { type: 'match:kit_active'; yaw: number; pitch: number }
   | { type: 'match:shop_buy'; itemId: string }
   | { type: 'match:upgrade_buy'; upgradeId: string }

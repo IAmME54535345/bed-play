@@ -37,3 +37,10 @@
   -webkit-text-stroke: 3px rgba(8, 12, 24, 0.85);
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
 }
+
+[data-controller-focus="true"] {
+  outline: 2px solid #facc15 !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.35), 0 0 18px rgba(250, 204, 21, 0.25) !important;
+}
+

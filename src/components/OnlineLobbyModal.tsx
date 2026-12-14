@@ -1,18 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import type { AvatarConfig } from '../game/avatar';
+import { GAME_MODES, getNextMapTheme, MAP_THEMES } from '../game/map';
 import type {
   RoomChatMessage,
   RoomStatePayload,
   RoomSummary,
 } from '../game/netProtocol';
 import { normalizeRoomCode } from '../game/netProtocol';
-import type { KitConfig, TeamId } from '../game/types';
+import {
+  getRankedWinsRemaining,
+  isRankedUnlocked,
+  RANKED_REQUIRED_WINS,
+  type RankProfile,
+} from '../game/rank';
+import type { GameMode, KitConfig, MapThemeId, TeamId } from '../game/types';
 import { AvatarMiniBadge } from './AvatarModal';
 
 interface Props {
   playerName: string;
   onChangePlayerName: (name: string) => void;
   selectedKit: KitConfig;
+  selectedMode: GameMode;
+  selectedMapTheme: MapThemeId;
+  rankProfile: RankProfile;
+  isRanked: boolean;
+  onSelectMode: (mode: GameMode) => void;
+  onSelectMapTheme: (mapTheme: MapThemeId) => void;
+  onSelectRanked: (ranked: boolean) => void;
   avatar: AvatarConfig;
   connected: boolean;
   pingMs: number;
@@ -21,11 +35,13 @@ interface Props {
   publicRooms: RoomSummary[];
   errorMsg: string | null;
   onClearError: () => void;
-  onCreateRoom: (visibility: 'private' | 'public', fillWithBots: boolean) => void;
+  onCreateRoom: (visibility: 'private' | 'public', fillWithBots: boolean, modeOverride?: GameMode) => void;
   onJoinRoom: (code: string) => void;
   onQuickMatch: () => void;
   onRefreshRooms: () => void;
   onLeaveRoom: () => void;
+  onSetMode: (mode: GameMode) => void;
+  onSetMapTheme: (mapTheme: MapThemeId) => void;
   onSetTeam: (team: TeamId) => void;
   onToggleFillBots: (fillWithBots: boolean) => void;
   onSendChat: (text: string) => void;
@@ -38,12 +54,22 @@ const TEAM_STYLES: Record<TeamId, { label: string; hex: string }> = {
   blue: { label: 'Blue', hex: '#3b82f6' },
   green: { label: 'Green', hex: '#10b981' },
   yellow: { label: 'Yellow', hex: '#eab308' },
+  purple: { label: 'Purple', hex: '#a855f7' },
 };
+
+const MODE_LIST: GameMode[] = ['1v1', 'solo', '2v2', '3v3', '4v4'];
 
 export const OnlineLobbyModal: React.FC<Props> = ({
   playerName,
   onChangePlayerName,
   selectedKit,
+  selectedMode,
+  selectedMapTheme,
+  rankProfile,
+  isRanked,
+  onSelectMode,
+  onSelectMapTheme,
+  onSelectRanked,
   avatar,
   connected,
   pingMs,
@@ -57,6 +83,8 @@ export const OnlineLobbyModal: React.FC<Props> = ({
   onQuickMatch,
   onRefreshRooms,
   onLeaveRoom,
+  onSetMode,
+  onSetMapTheme,
   onSetTeam,
   onToggleFillBots,
   onSendChat,
@@ -91,16 +119,24 @@ export const OnlineLobbyModal: React.FC<Props> = ({
   };
 
   const isHost = Boolean(room && room.hostId === room.selfId);
+  const rankedUnlocked = isRankedUnlocked(rankProfile);
+  const winsRemaining = getRankedWinsRemaining(rankProfile);
+  const effectiveRanked = isRanked && rankedUnlocked;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="online-modal-title"
+    >
       <div className="w-full max-w-3xl rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/60 px-6 py-4">
           <div className="flex items-center gap-3">
             <AvatarMiniBadge avatar={avatar} size={34} />
             <div>
-              <h2 className="font-display text-xl font-extrabold text-white">
+              <h2 id="online-modal-title" className="font-display text-xl font-extrabold text-white">
                 Online Multiplayer
               </h2>
               <p className="text-xs text-slate-400">
@@ -116,6 +152,7 @@ export const OnlineLobbyModal: React.FC<Props> = ({
             )}
             <button
               type="button"
+              data-controller-back="true"
               onClick={onClose}
               className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
             >
@@ -140,7 +177,7 @@ export const OnlineLobbyModal: React.FC<Props> = ({
 
           {!room ? (
             <>
-              {/* Profile Row */}
+              {/* Profile & Mode Row */}
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
                 <div className="flex-1 min-w-[200px]">
                   <label
@@ -151,6 +188,7 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                   </label>
                   <input
                     id="online-player-name"
+                    data-controller-initial="true"
                     type="text"
                     maxLength={16}
                     value={playerName}
@@ -167,6 +205,78 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                 </div>
               </div>
 
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-slate-300">Match Mode &amp; Arena Map</span>
+                    <button
+                      type="button"
+                      onClick={() => onSelectRanked(false)}
+                      className={`rounded border px-2 py-0.5 text-[10px] font-bold ${
+                        !effectiveRanked
+                          ? 'border-amber-400 bg-slate-800 text-white'
+                          : 'border-slate-700 bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      Casual
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!rankedUnlocked}
+                      onClick={() => onSelectRanked(true)}
+                      title={
+                        rankedUnlocked
+                          ? 'Play Ranked online matches'
+                          : `Win ${winsRemaining} more match${winsRemaining === 1 ? '' : 'es'} to unlock Ranked`
+                      }
+                      className={`rounded border px-2 py-0.5 text-[10px] font-bold ${
+                        !rankedUnlocked
+                          ? 'border-slate-800 bg-slate-950 text-slate-500 cursor-not-allowed'
+                          : effectiveRanked
+                            ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {rankedUnlocked
+                        ? 'Ranked'
+                        : `Ranked Locked (${rankProfile.wins}/${RANKED_REQUIRED_WINS}W)`}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectMapTheme(getNextMapTheme(selectedMapTheme))}
+                    className="text-[11px] font-bold hover:underline"
+                    style={{ color: MAP_THEMES[selectedMapTheme].accentHex }}
+                  >
+                    {MAP_THEMES[selectedMapTheme].name} · Next Map ↻
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {MODE_LIST.map((m) => {
+                    const active = selectedMode === m;
+                    const theme = MAP_THEMES[active ? selectedMapTheme : GAME_MODES[m].defaultMap];
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        data-online-mode={m}
+                        onClick={() => onSelectMode(m)}
+                        className={`rounded-lg border px-2 py-1.5 text-left transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-slate-800 text-amber-300'
+                            : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold truncate">{GAME_MODES[m].shortLabel}</div>
+                        <div className="text-[10px] truncate" style={{ color: active ? theme.accentHex : '#94a3b8' }}>
+                          {theme.name}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Friends vs Public Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Play with Friends */}
@@ -180,24 +290,43 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                     </p>
                   </div>
 
-                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={fillBots}
-                      onChange={(e) => setFillBots(e.target.checked)}
-                      className="rounded border-slate-600 bg-slate-800 accent-amber-500"
-                    />
-                    <span>Fill empty teams with AI bots</span>
-                  </label>
+                  {selectedMode === '1v1' ? (
+                    <div className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-200">
+                      1v1 Duel is players-only — zero AI bots.
+                    </div>
+                  ) : (
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={fillBots}
+                        onChange={(e) => setFillBots(e.target.checked)}
+                        className="rounded border-slate-600 bg-slate-800 accent-amber-500"
+                      />
+                      <span>Fill empty teams with AI bots</span>
+                    </label>
+                  )}
 
-                  <button
-                    type="button"
-                    data-create-private="true"
-                    onClick={() => onCreateRoom('private', fillBots)}
-                    className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400"
-                  >
-                    Create Friend Room
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      data-create-private="true"
+                      data-controller-start="true"
+                      onClick={() => onCreateRoom('private', selectedMode === '1v1' ? false : fillBots)}
+                      className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400"
+                    >
+                      {selectedMode === '1v1' ? 'Create 1v1 Friend Duel (No Bots)' : 'Create Friend Room'}
+                    </button>
+                    {selectedMode !== '1v1' && (
+                      <button
+                        type="button"
+                        data-create-1v1="true"
+                        onClick={() => onCreateRoom('private', false, '1v1')}
+                        className="w-full rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-2 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25"
+                      >
+                        Create 1v1 Friend Duel (No Bots)
+                      </button>
+                    )}
+                  </div>
 
                   <div className="pt-2 border-t border-slate-800">
                     <label
@@ -244,6 +373,7 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                     <button
                       type="button"
                       data-quick-match="true"
+                      data-controller-alt="true"
                       onClick={onQuickMatch}
                       className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
                     >
@@ -285,6 +415,9 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                           >
                             <div>
                               <span className="font-bold text-white">{r.hostName}</span>
+                              <span className="ml-2 font-mono-num text-amber-300">
+                                {GAME_MODES[r.mode]?.shortLabel.toUpperCase() ?? 'SOLO'}
+                              </span>
                               <span className="ml-2 font-mono-num text-slate-400">
                                 {r.code} · {r.playerCount}/{r.maxPlayers}
                               </span>
@@ -330,16 +463,22 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {isHost && (
-                    <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={room.fillWithBots}
-                        onChange={(e) => onToggleFillBots(e.target.checked)}
-                        className="accent-amber-500"
-                      />
-                      <span>Fill Empty Teams w/ Bots</span>
-                    </label>
+                  {room.mode === '1v1' ? (
+                    <span className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-bold text-sky-200">
+                      Players Only · No Bots
+                    </span>
+                  ) : (
+                    isHost && (
+                      <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={room.fillWithBots}
+                          onChange={(e) => onToggleFillBots(e.target.checked)}
+                          className="accent-amber-500"
+                        />
+                        <span>Fill Empty Teams w/ Bots</span>
+                      </label>
+                    )
                   )}
                   <button
                     type="button"
@@ -351,65 +490,120 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Team Picker + Players */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2.5">
-                  <div className="text-xs font-bold text-slate-300">
-                    Choose Your Team ({room.members.length}/4 Players)
+              {/* Mode & Map Picker + Players */}
+              {(() => {
+                const roomMapId = room.mapTheme ?? GAME_MODES[room.mode].defaultMap;
+                const roomTheme = MAP_THEMES[roomMapId];
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-2.5">
+                    <div className="text-xs text-slate-300">
+                      <span className="font-bold text-amber-300">{GAME_MODES[room.mode].label}</span>
+                      <span className="ml-2 font-semibold" style={{ color: roomTheme.accentHex }}>
+                        {roomTheme.name}
+                      </span>
+                      {isHost && (
+                        <button
+                          type="button"
+                          onClick={() => onSetMapTheme(getNextMapTheme(roomMapId))}
+                          className="ml-2 text-[11px] font-semibold text-slate-300 hover:text-white underline underline-offset-2"
+                        >
+                          ↻ Switch Map
+                        </button>
+                      )}
+                    </div>
+                    {isHost && (
+                      <div className="flex items-center gap-1.5">
+                        {MODE_LIST.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => onSetMode(m)}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-bold ${
+                              room.mode === m
+                                ? 'border-amber-400 bg-slate-800 text-amber-300'
+                                : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            {GAME_MODES[m].shortLabel}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  {(['red', 'blue', 'green', 'yellow'] as TeamId[]).map((tid) => {
-                    const holder = room.members.find((m) => m.team === tid);
-                    const isSelf = holder?.id === room.selfId;
+                );
+              })()}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2 max-h-72 overflow-y-auto">
+                  <div className="text-xs font-bold text-slate-300">
+                    Choose Your Team ({room.members.length}/{GAME_MODES[room.mode].activeTeams.length * GAME_MODES[room.mode].playersPerTeam} Players)
+                  </div>
+                  {GAME_MODES[room.mode].activeTeams.map((tid) => {
+                    const teamMembers = room.members.filter((m) => m.team === tid);
+                    const cap = GAME_MODES[room.mode].playersPerTeam;
+                    const isSelfTeam = teamMembers.some((m) => m.id === room.selfId);
+                    const isFull = teamMembers.length >= cap;
                     const meta = TEAM_STYLES[tid];
                     return (
                       <button
                         key={tid}
                         type="button"
                         data-team-pick={tid}
-                        disabled={Boolean(holder && !isSelf)}
+                        disabled={isFull && !isSelfTeam}
                         onClick={() => onSetTeam(tid)}
-                        className={`w-full flex items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                          isSelf
+                        className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                          isSelfTeam
                             ? 'border-amber-400 bg-slate-800'
-                            : holder
+                            : isFull
                               ? 'border-slate-800 bg-slate-900/90 opacity-90 cursor-default'
                               : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            className="h-3.5 w-3.5 rounded-sm shrink-0"
-                            style={{ backgroundColor: meta.hex }}
-                          />
-                          <span className="font-bold text-white">{meta.label}</span>
-                          {holder ? (
-                            <div className="flex items-center gap-1.5 ml-1 min-w-0">
-                              <AvatarMiniBadge avatar={holder.avatar} size={20} />
-                              <span className="truncate font-semibold text-slate-200">
-                                {holder.name}
-                              </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="h-3.5 w-3.5 rounded-sm shrink-0"
+                              style={{ backgroundColor: meta.hex }}
+                            />
+                            <span className="font-bold text-white">{meta.label}</span>
+                            <span className="font-mono-num text-[10px] text-slate-400">
+                              ({teamMembers.length}/{cap})
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-semibold text-slate-400">
+                            {isSelfTeam ? 'Your Team' : isFull ? 'Full' : 'Join Team'}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {teamMembers.map((holder) => (
+                            <div
+                              key={holder.id}
+                              className="flex items-center gap-1 rounded bg-slate-900/90 px-1.5 py-0.5 text-[11px]"
+                            >
+                              <AvatarMiniBadge avatar={holder.avatar} size={16} />
+                              <span className="font-semibold text-slate-200">{holder.name}</span>
                               {holder.isHost && (
-                                <span className="text-[10px] font-bold text-amber-300">
-                                  HOST
-                                </span>
+                                <span className="text-[9px] font-bold text-amber-300">HOST</span>
                               )}
                             </div>
-                          ) : (
-                            <span className="text-slate-500">
-                              {room.fillWithBots ? 'Open (or AI Bot)' : 'Open Slot'}
+                          ))}
+                          {teamMembers.length < cap && (
+                            <span className="text-[11px] text-slate-500">
+                              {room.mode === '1v1'
+                                ? '+ Waiting for Friend'
+                                : room.fillWithBots
+                                  ? `+ ${cap - teamMembers.length} AI Bot`
+                                  : `+ ${cap - teamMembers.length} Open`}
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] font-semibold text-slate-400 shrink-0">
-                          {holder ? holder.kitName : 'Join Team'}
-                        </span>
                       </button>
                     );
                   })}
                 </div>
 
                 {/* Room Chat */}
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 flex flex-col justify-between h-64">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 flex flex-col justify-between h-72">
                   <div className="text-xs font-bold text-slate-300 mb-2">
                     Lobby Chat
                   </div>
@@ -456,18 +650,26 @@ export const OnlineLobbyModal: React.FC<Props> = ({
               {/* Start Match Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="text-xs text-slate-400">
-                  {room.fillWithBots
-                    ? 'Empty team islands will spawn AI rivals.'
-                    : 'Only joined human teams will compete.'}
+                  {room.mode === '1v1'
+                    ? room.members.length < 2
+                      ? 'Share your invite code or link — 1v1 Duel starts once your friend joins!'
+                      : 'Both players ready for 1v1 Duel (no AI bots).'
+                    : room.fillWithBots
+                      ? 'Empty team islands will spawn AI rivals.'
+                      : 'Only joined human teams will compete.'}
                 </div>
                 {isHost ? (
                   <button
                     type="button"
                     data-start-online="true"
+                    data-controller-start="true"
+                    disabled={room.mode === '1v1' && room.members.length < 2}
                     onClick={onStartOnlineMatch}
-                    className="rounded-xl bg-amber-500 px-7 py-3 font-display text-base font-extrabold text-slate-950 shadow-lg hover:bg-amber-400"
+                    className="rounded-xl bg-amber-500 px-7 py-3 font-display text-base font-extrabold text-slate-950 shadow-lg hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none"
                   >
-                    Start Online Match
+                    {room.mode === '1v1' && room.members.length < 2
+                      ? 'Waiting for Friend (1/2)...'
+                      : 'Start Online Match'}
                   </button>
                 ) : (
                   <div className="rounded-xl border border-slate-700 bg-slate-800/80 px-5 py-2.5 text-xs font-bold text-sky-300">

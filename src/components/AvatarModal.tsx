@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AVATAR_ACCESSORIES,
   AVATAR_CAPES,
@@ -12,8 +12,15 @@ import {
   type AvatarConfig,
   DEFAULT_AVATAR,
   getCapeHex,
+  type MinecraftSkinData,
+  type MinecraftSkinModel,
   randomizeAvatarConfig,
 } from '../game/avatar';
+import {
+  importMinecraftSkinFile,
+  renderMinecraftSkinBodyPreview,
+  renderMinecraftSkinHeadCanvas,
+} from '../game/mcSkin';
 
 interface Props {
   initialAvatar: AvatarConfig;
@@ -23,17 +30,50 @@ interface Props {
 
 type PreviewAngle = 'front' | 'side' | 'back';
 
+const MinecraftSkinHeadBadge: React.FC<{ dataUrl: string; size: number }> = ({
+  dataUrl,
+  size,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled || !canvasRef.current) return;
+      renderMinecraftSkinHeadCanvas(canvasRef.current, img);
+    };
+    img.src = dataUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [dataUrl]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={16}
+      height={16}
+      aria-hidden="true"
+      className="rounded-sm border border-slate-700 bg-slate-900 shrink-0"
+      style={{ width: size, height: size, imageRendering: 'pixelated' }}
+    />
+  );
+};
+
 export const AvatarMiniBadge: React.FC<{ avatar: AvatarConfig; size?: number }> = ({
   avatar,
   size = 28,
-}) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    shapeRendering="crispEdges"
-    aria-hidden="true"
-  >
+}) =>
+  avatar.minecraftSkin?.dataUrl ? (
+    <MinecraftSkinHeadBadge dataUrl={avatar.minecraftSkin.dataUrl} size={size} />
+  ) : (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      shapeRendering="crispEdges"
+      aria-hidden="true"
+    >
     <rect x="4" y="6" width="16" height="15" rx="1.5" fill={avatar.skinTone} stroke="#0f172a" strokeWidth="1.2" />
     {avatar.hairStyle !== 'none' && (
       <>
@@ -71,7 +111,7 @@ export const AvatarMiniBadge: React.FC<{ avatar: AvatarConfig; size?: number }> 
     <rect x="14.5" y="12.5" width="3" height="2.5" fill={avatar.eyeColor} />
     <rect x="9.5" y="17.2" width="5" height="1.4" fill="#9a5c3c" opacity="0.65" />
   </svg>
-);
+  );
 
 const AvatarPreviewSvg: React.FC<{ avatar: AvatarConfig; angle: PreviewAngle }> = ({
   avatar,
@@ -297,9 +337,56 @@ const AvatarPreviewSvg: React.FC<{ avatar: AvatarConfig; angle: PreviewAngle }> 
   );
 };
 
+const MinecraftSkinBodyCanvas: React.FC<{
+  skin: MinecraftSkinData;
+  angle: PreviewAngle;
+  capeHex: string | null;
+}> = ({ skin, angle, capeHex }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled || !canvasRef.current) return;
+      renderMinecraftSkinBodyPreview(canvasRef.current, img, skin.model, angle, capeHex);
+    };
+    img.src = skin.dataUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [skin.dataUrl, skin.model, angle, capeHex]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={128}
+      height={160}
+      aria-label={`Imported Minecraft skin ${angle} preview`}
+      style={{ width: 180, height: 240, imageRendering: 'pixelated' }}
+    />
+  );
+};
+
 export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave }) => {
   const [draft, setDraft] = useState<AvatarConfig>(() => ({ ...initialAvatar }));
   const [angle, setAngle] = useState<PreviewAngle>('front');
+  const [skinError, setSkinError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleSkinFile = async (file: File | undefined | null) => {
+    if (!file) return;
+    setSkinError(null);
+    try {
+      const skin = await importMinecraftSkinFile(file);
+      setDraft((d) => ({ ...d, minecraftSkin: skin }));
+    } catch (err) {
+      setSkinError(err instanceof Error ? err.message : 'Failed to import Minecraft skin.');
+    }
+  };
+
+  const importedSkin = draft.minecraftSkin ?? null;
+  const capeHex = getCapeHex(draft.cape, draft.primaryColor);
 
   return (
     <div
@@ -316,7 +403,7 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
               Customize Your Avatar
             </h2>
             <p className="text-sm text-slate-400">
-              Updates your 3rd-person warrior & 1st-person sleeve live across every match.
+              Import a Minecraft skin (.png) or style your own warrior live across every match.
             </p>
           </div>
           <button
@@ -330,12 +417,30 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
 
         <div className="mt-5 grid gap-6 md:grid-cols-[240px_1fr]">
           {/* Left Column: Live Turntable Preview */}
-          <div className="flex flex-col items-center justify-between rounded-xl border border-slate-800 bg-slate-950/90 p-4">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              void handleSkinFile(e.dataTransfer.files?.[0]);
+            }}
+            className={`flex flex-col items-center justify-between rounded-xl border p-4 transition-colors ${
+              dragActive
+                ? 'border-emerald-400 bg-emerald-950/25'
+                : 'border-slate-800 bg-slate-950/90'
+            }`}
+          >
             <div className="flex w-full items-center justify-center gap-1.5">
               {(['front', 'side', 'back'] as PreviewAngle[]).map((a) => (
                 <button
                   key={a}
                   type="button"
+                  data-controller-subtab="true"
+                  data-controller-active={angle === a ? 'true' : 'false'}
                   onClick={() => setAngle(a)}
                   className={`rounded-md px-2.5 py-1 text-xs font-semibold capitalize transition-colors ${
                     angle === a
@@ -349,20 +454,30 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
             </div>
 
             <div className="my-3 flex items-center justify-center">
-              <AvatarPreviewSvg avatar={draft} angle={angle} />
+              {importedSkin ? (
+                <MinecraftSkinBodyCanvas skin={importedSkin} angle={angle} capeHex={capeHex} />
+              ) : (
+                <AvatarPreviewSvg avatar={draft} angle={angle} />
+              )}
             </div>
 
             <div className="flex w-full gap-2">
               <button
                 type="button"
-                onClick={() => setDraft(randomizeAvatarConfig())}
+                onClick={() => {
+                  setSkinError(null);
+                  setDraft(randomizeAvatarConfig());
+                }}
                 className="flex-1 rounded-lg border border-sky-500/40 bg-sky-500/15 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
               >
                 Randomize
               </button>
               <button
                 type="button"
-                onClick={() => setDraft({ ...DEFAULT_AVATAR })}
+                onClick={() => {
+                  setSkinError(null);
+                  setDraft({ ...DEFAULT_AVATAR, minecraftSkin: null });
+                }}
                 className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700"
               >
                 Reset
@@ -372,6 +487,107 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
 
           {/* Right Column: Style Controls */}
           <div className="space-y-4">
+            {/* Import Minecraft Skin (.png) */}
+            <div className="rounded-xl border border-emerald-500/35 bg-slate-950/85 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="block text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    Import Minecraft Skin (.png)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {importedSkin
+                      ? `Loaded: ${importedSkin.name} (${importedSkin.model === 'slim' ? 'Slim 3px' : 'Classic 4px'} arms)`
+                      : 'Upload or drag & drop a standard 64x64 or 64x32 Minecraft skin PNG'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,.png"
+                    aria-label="Import Minecraft Skin PNG"
+                    data-skin-file-input="true"
+                    className="hidden"
+                    onChange={(e) => {
+                      const input = e.currentTarget;
+                      const f = input.files?.[0];
+                      void handleSkinFile(f).finally(() => {
+                        input.value = '';
+                      });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-import-skin="true"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="rounded-lg border border-emerald-400/60 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 whitespace-nowrap"
+                  >
+                    {importedSkin ? 'Replace Skin PNG' : 'Import Skin PNG'}
+                  </button>
+                  {importedSkin && (
+                    <button
+                      type="button"
+                      data-clear-skin="true"
+                      onClick={() => {
+                        setSkinError(null);
+                        setDraft((d) => ({ ...d, minecraftSkin: null }));
+                      }}
+                      className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-2.5 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-950/70 whitespace-nowrap"
+                    >
+                      Remove Skin
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {importedSkin && (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
+                  <span className="text-[11px] text-slate-300">
+                    Arm Model:
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(['classic', 'slim'] as MinecraftSkinModel[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() =>
+                          setDraft((d) =>
+                            d.minecraftSkin
+                              ? { ...d, minecraftSkin: { ...d.minecraftSkin, model: m } }
+                              : d,
+                          )
+                        }
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                          importedSkin.model === m
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                            : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {m === 'classic' ? 'Classic (Steve 4px)' : 'Slim (Alex 3px)'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {skinError && (
+                <div
+                  role="alert"
+                  className="mt-2.5 rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-1.5 text-xs text-rose-200"
+                >
+                  {skinError}
+                </div>
+              )}
+            </div>
+
+            {importedSkin && (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400">
+                Imported Minecraft skin overrides procedural colors &amp; outfit. Remove skin above to edit custom parts, or choose a Back Cape below.
+              </div>
+            )}
+
+            <div className={importedSkin ? 'space-y-4 opacity-45 pointer-events-none select-none' : 'space-y-4'}>
             {/* Skin Tone & Eye Color */}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
@@ -539,6 +755,7 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
                 </div>
               </div>
             </div>
+            </div>
 
             {/* Cape */}
             <div>
@@ -575,6 +792,7 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
         <div className="mt-6 flex items-center justify-end gap-3 border-t border-slate-800 pt-4">
           <button
             type="button"
+            data-controller-back="true"
             onClick={onClose}
             className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700"
           >
@@ -583,6 +801,7 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
           <button
             type="button"
             data-avatar-save="true"
+            data-controller-start="true"
             onClick={() => onSave(draft)}
             className="rounded-lg bg-amber-500 px-6 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400"
           >

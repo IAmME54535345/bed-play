@@ -1,9 +1,11 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   ARMOR_TIER_HEX,
   buildArrowPalette,
   buildBowFramePalette,
   buildItemPalette,
+  buildOrePalette,
   buildShearsPalette,
   buildStickPalette,
   buildSwordPalette,
@@ -13,9 +15,12 @@ import {
   SPRITE_ARROW,
   SPRITE_AXE,
   SPRITE_BOW_FRAME,
+  SPRITE_DIAMOND,
   SPRITE_EGG,
+  SPRITE_EMERALD,
   SPRITE_FIREBALL,
   SPRITE_GOLDEN_APPLE,
+  SPRITE_INGOT,
   SPRITE_LADDER,
   SPRITE_MILK,
   SPRITE_PEARL,
@@ -29,10 +34,17 @@ import {
   type AvatarAccessoryId,
   type AvatarConfig,
   type AvatarHairStyleId,
+  type MinecraftBotSkinId,
   getCapeHex,
 } from './avatar';
+import {
+  getMinecraftSkinUvLayout,
+  type MinecraftSkinData,
+  type SkinSliceRect,
+  sliceToFaceCanvas,
+} from './mcSkin';
 import { createMinecraftTextures, type MinecraftTextures } from './textures3d';
-import type { ArmorTier, BlockKind, ItemSlotKind, ResourceType, SwordTier, ToolTier } from './types';
+import type { ArmorTier, BlockKind, ItemSlotKind, LobbyStationSpec, ResourceType, SwordTier, ToolTier } from './types';
 
 export const BLOCK_SIZE = 1.0;
 
@@ -54,13 +66,69 @@ export interface VoxelItemGeos {
   enderPearl: THREE.BufferGeometry;
   bridgeEgg: THREE.BufferGeometry;
   golemEgg: THREE.BufferGeometry;
+  ironIngot: THREE.BufferGeometry;
+  goldIngot: THREE.BufferGeometry;
+  diamondGem: THREE.BufferGeometry;
+  emeraldGem: THREE.BufferGeometry;
+}
+
+export interface SharedNpcBundle {
+  robeMat: THREE.MeshStandardMaterial;
+  apronMat: THREE.MeshStandardMaterial;
+  skinMat: THREE.MeshStandardMaterial;
+  noseMat: THREE.MeshStandardMaterial;
+  headAtlasMat: THREE.MeshStandardMaterial;
+  solidMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+  hatMat?: THREE.MeshStandardMaterial;
+  labelMat: THREE.SpriteMaterial;
+  bodyRobeGeo: THREE.BufferGeometry;
+  bodySolidGeo: THREE.BufferGeometry;
+  bodyAccentGeo: THREE.BufferGeometry;
+  apronGeo: THREE.BufferGeometry;
+  armsRobeGeo: THREE.BufferGeometry;
+  sleeveTrimGeo: THREE.BufferGeometry;
+  handBridgeGeo: THREE.BufferGeometry;
+  headAtlasGeo: THREE.BufferGeometry;
+  noseGeo: THREE.BufferGeometry;
+  headSolidGeo: THREE.BufferGeometry;
+  hatGeo?: THREE.BufferGeometry;
+  crestGeo?: THREE.BufferGeometry;
+}
+
+export interface SharedForgeBundle {
+  rimGeo: THREE.BufferGeometry;
+  ringGeo: THREE.BufferGeometry;
+  crystalGeo: THREE.BufferGeometry;
+  rimMat: THREE.MeshStandardMaterial;
+  ringMat: THREE.MeshStandardMaterial;
+  crystalMat: THREE.MeshStandardMaterial;
+  labelMat?: THREE.SpriteMaterial;
+  isGem: boolean;
+  baseY: number;
 }
 
 export interface SharedAssets3D {
   mcTex: MinecraftTextures;
   contactShadowTex: THREE.CanvasTexture;
+  grassBlockGeo: THREE.BoxGeometry;
+  oakLogBlockGeo: THREE.BoxGeometry;
+  tntBlockGeo: THREE.BoxGeometry;
+  cloudGeo: THREE.BufferGeometry;
+  bedWoodGeo: THREE.BufferGeometry;
+  bedPillowGeo: THREE.BufferGeometry;
+  bedBlanketGeo: THREE.BoxGeometry;
+  bedPillowMat: THREE.MeshStandardMaterial;
+  steveHeadAtlasTex: THREE.CanvasTexture;
+  steveTorsoAtlasTex: THREE.CanvasTexture;
+  alexHeadAtlasTex: THREE.CanvasTexture;
+  alexTorsoAtlasTex: THREE.CanvasTexture;
+  botHeadAtlasGeo: THREE.BoxGeometry;
+  botTorsoAtlasGeo: THREE.BoxGeometry;
+  npcBundles: Record<'shop' | 'upgrades', SharedNpcBundle>;
+  forgeBundles: Partial<Record<ResourceType, SharedForgeBundle>>;
   blockMats: Record<BlockKind, THREE.Material | THREE.Material[]>;
-  tntMaterial: THREE.Material[];
+  tntMaterial: THREE.Material;
   crackMaterials: THREE.MeshBasicMaterial[];
   shadowMaterial: THREE.MeshBasicMaterial;
   rockMatDark: THREE.MeshStandardMaterial;
@@ -69,12 +137,148 @@ export interface SharedAssets3D {
   cloudMat: THREE.MeshStandardMaterial;
   voxelItemMat: THREE.MeshStandardMaterial;
   voxelItemMetalMat: THREE.MeshStandardMaterial;
+  voxelItemGemMat: THREE.MeshStandardMaterial;
   voxelItemGlowMat: THREE.MeshStandardMaterial;
   voxelItemEnchantedMat: THREE.MeshStandardMaterial;
   itemGeos: VoxelItemGeos;
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
   textures: THREE.Texture[];
+}
+
+const colorHexCache = new Map<string, number>();
+export function getColorHexCached(color: string): number {
+  let hex = colorHexCache.get(color);
+  if (hex === undefined) {
+    hex = new THREE.Color(color).getHex();
+    colorHexCache.set(color, hex);
+  }
+  return hex;
+}
+
+const _tmpColor = new THREE.Color();
+const _tmpMat4 = new THREE.Matrix4();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpEuler = new THREE.Euler();
+const _tmpPos = new THREE.Vector3();
+const _tmpScale = new THREE.Vector3(1, 1, 1);
+
+function getSourceImage(src: CanvasImageSource | THREE.Texture): CanvasImageSource {
+  return src instanceof THREE.Texture ? (src.image as CanvasImageSource) : src;
+}
+
+export function createBoxAtlasTexture(
+  faces: [
+    CanvasImageSource | THREE.Texture,
+    CanvasImageSource | THREE.Texture,
+    CanvasImageSource | THREE.Texture,
+    CanvasImageSource | THREE.Texture,
+    CanvasImageSource | THREE.Texture,
+    CanvasImageSource | THREE.Texture,
+  ],
+  texturesOut?: THREE.Texture[],
+): THREE.CanvasTexture {
+  const tile = 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = tile * 3;
+  canvas.height = tile * 2;
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+  for (let f = 0; f < 6; f++) {
+    const col = f % 3;
+    const row = Math.floor(f / 3);
+    ctx.drawImage(getSourceImage(faces[f]), col * tile, row * tile, tile, tile);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  if (texturesOut) texturesOut.push(tex);
+  return tex;
+}
+
+export function createAtlasBoxGeometry(w: number, h: number, d: number): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+  const eps = 0.0025;
+  for (let f = 0; f < 6; f++) {
+    const col = f % 3;
+    const row = Math.floor(f / 3);
+    const uMin = col / 3 + eps;
+    const uMax = (col + 1) / 3 - eps;
+    const vMin = (row === 0 ? 0.5 : 0.0) + eps;
+    const vMax = (row === 0 ? 1.0 : 0.5) - eps;
+    for (let v = 0; v < 4; v++) {
+      const idx = f * 4 + v;
+      const ou = uv.getX(idx);
+      const ov = uv.getY(idx);
+      uv.setXY(idx, uMin + ou * (uMax - uMin), vMin + ov * (vMax - vMin));
+    }
+  }
+  uv.needsUpdate = true;
+  geo.clearGroups();
+  return geo;
+}
+
+function mergeTransformedGeometries(
+  parts: Array<{
+    geo: THREE.BufferGeometry;
+    pos?: [number, number, number];
+    rot?: [number, number, number];
+    scale?: [number, number, number];
+    disposeSource?: boolean;
+  }>,
+): THREE.BufferGeometry {
+  const cloned: THREE.BufferGeometry[] = [];
+  for (const p of parts) {
+    const g = p.geo.clone();
+    _tmpPos.set(p.pos?.[0] ?? 0, p.pos?.[1] ?? 0, p.pos?.[2] ?? 0);
+    _tmpEuler.set(p.rot?.[0] ?? 0, p.rot?.[1] ?? 0, p.rot?.[2] ?? 0);
+    _tmpQuat.setFromEuler(_tmpEuler);
+    _tmpScale.set(p.scale?.[0] ?? 1, p.scale?.[1] ?? 1, p.scale?.[2] ?? 1);
+    _tmpMat4.compose(_tmpPos, _tmpQuat, _tmpScale);
+    g.applyMatrix4(_tmpMat4);
+    cloned.push(g);
+    if (p.disposeSource) p.geo.dispose();
+  }
+  const merged = mergeGeometries(cloned, false);
+  for (const g of cloned) g.dispose();
+  return merged;
+}
+
+function mergeColoredBoxes(
+  parts: Array<{
+    size: [number, number, number];
+    pos: [number, number, number];
+    rot?: [number, number, number];
+    color: number;
+  }>,
+): THREE.BufferGeometry {
+  const geos: THREE.BufferGeometry[] = [];
+  for (const p of parts) {
+    const g = new THREE.BoxGeometry(p.size[0], p.size[1], p.size[2]);
+    _tmpPos.set(p.pos[0], p.pos[1], p.pos[2]);
+    _tmpEuler.set(p.rot?.[0] ?? 0, p.rot?.[1] ?? 0, p.rot?.[2] ?? 0);
+    _tmpQuat.setFromEuler(_tmpEuler);
+    _tmpScale.set(1, 1, 1);
+    _tmpMat4.compose(_tmpPos, _tmpQuat, _tmpScale);
+    g.applyMatrix4(_tmpMat4);
+
+    _tmpColor.setHex(p.color);
+    const count = g.getAttribute('position').count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = _tmpColor.r;
+      colors[i * 3 + 1] = _tmpColor.g;
+      colors[i * 3 + 2] = _tmpColor.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geos.push(g);
+  }
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  return merged;
 }
 
 function createContactShadowTexture(): THREE.CanvasTexture {
@@ -148,12 +352,23 @@ export function createSharedAssets3D(
     return m;
   };
 
-  const grassSideMat = std(mcTex.grassSide);
-  const grassTopMat = std(mcTex.grassTop);
-  const dirtMat = std(mcTex.dirtBottom);
+  const textures: THREE.Texture[] = [...mcTex.all, contactShadowTex];
 
-  const oakLogSideMat = std(mcTex.oakLogSide);
-  const oakLogTopMat = std(mcTex.oakLogTop);
+  const grassAtlasTex = createBoxAtlasTexture(
+    [mcTex.grassSide, mcTex.grassSide, mcTex.grassTop, mcTex.dirtBottom, mcTex.grassSide, mcTex.grassSide],
+    textures,
+  );
+  const oakLogAtlasTex = createBoxAtlasTexture(
+    [mcTex.oakLogSide, mcTex.oakLogSide, mcTex.oakLogTop, mcTex.oakLogTop, mcTex.oakLogSide, mcTex.oakLogSide],
+    textures,
+  );
+  const tntAtlasTex = createBoxAtlasTexture(
+    [mcTex.tntSide, mcTex.tntSide, mcTex.tntTop, mcTex.tntTop, mcTex.tntSide, mcTex.tntSide],
+    textures,
+  );
+
+  const grassMat = std(grassAtlasTex);
+  const oakLogMat = std(oakLogAtlasTex);
 
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0xe0f2fe,
@@ -177,11 +392,11 @@ export function createSharedAssets3D(
   materials.push(ladderMat);
 
   const blockMats: Record<BlockKind, THREE.Material | THREE.Material[]> = {
-    grass: [grassSideMat, grassSideMat, grassTopMat, dirtMat, grassSideMat, grassSideMat],
+    grass: grassMat,
     stone: std(mcTex.stone),
     stone_bricks: std(mcTex.stoneBricks, { roughness: 0.78 }),
     bedrock: std(mcTex.bedrock),
-    oak_log: [oakLogSideMat, oakLogSideMat, oakLogTopMat, oakLogTopMat, oakLogSideMat, oakLogSideMat],
+    oak_log: oakLogMat,
     quartz: std(mcTex.quartz, { roughness: 0.65 }),
     lantern: std(mcTex.lantern, {
       roughness: 0.35,
@@ -198,11 +413,34 @@ export function createSharedAssets3D(
     ladder: ladderMat,
     diamond_block: std(mcTex.diamondBlock, { roughness: 0.25, metalness: 0.45 }),
     emerald_block: std(mcTex.emeraldBlock, { roughness: 0.25, metalness: 0.45 }),
+    diamond_ore: std(mcTex.diamondOre, { roughness: 0.55, metalness: 0.16 }),
+    emerald_ore: std(mcTex.emeraldOre, { roughness: 0.55, metalness: 0.16 }),
+    iron_ore: std(mcTex.ironOre, { roughness: 0.72, metalness: 0.22 }),
+    gold_ore: std(mcTex.goldOre, { roughness: 0.48, metalness: 0.42 }),
+    forge_block: std(mcTex.forgeBlock, {
+      roughness: 0.48,
+      metalness: 0.45,
+      emissive: 0xf97316,
+      emissiveMap: mcTex.forgeEmissive,
+      emissiveIntensity: 0.85,
+    }),
+    snow_block: std(mcTex.snowBlock, { roughness: 0.9, metalness: 0.02 }),
+    packed_ice: std(mcTex.packedIce, { roughness: 0.22, metalness: 0.14 }),
+    ice_bricks: std(mcTex.iceBricks, { roughness: 0.32, metalness: 0.12 }),
+    sandstone: std(mcTex.sandstone, { roughness: 0.86 }),
+    red_sandstone: std(mcTex.redSandstone, { roughness: 0.82 }),
+    gold_block: std(mcTex.goldBlock, { roughness: 0.24, metalness: 0.65 }),
+    purpur_block: std(mcTex.purpurBlock, { roughness: 0.7, metalness: 0.12 }),
+    nether_bricks: std(mcTex.netherBricks, { roughness: 0.78, metalness: 0.08 }),
+    magma_block: std(mcTex.magmaBlock, {
+      roughness: 0.65,
+      emissive: 0xf97316,
+      emissiveMap: mcTex.magmaEmissive,
+      emissiveIntensity: 0.92,
+    }),
   };
 
-  const tntSideMat = std(mcTex.tntSide);
-  const tntTopMat = std(mcTex.tntTop);
-  const tntMaterial = [tntSideMat, tntSideMat, tntTopMat, tntTopMat, tntSideMat, tntSideMat];
+  const tntMaterial = std(tntAtlasTex);
 
   const crackMaterials = mcTex.crackStages.map((tex) => {
     const m = new THREE.MeshBasicMaterial({
@@ -236,7 +474,8 @@ export function createSharedAssets3D(
     flatShading: true,
   });
   const woodMat = new THREE.MeshStandardMaterial({
-    color: 0x8b5a2b,
+    color: 0xffffff,
+    map: mcTex.wood,
     roughness: 0.84,
     metalness: 0.04,
   });
@@ -256,6 +495,11 @@ export function createSharedAssets3D(
     vertexColors: true,
     roughness: 0.28,
     metalness: 0.58,
+  });
+  const voxelItemGemMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.16,
+    metalness: 0.22,
   });
   const voxelItemGlowMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -279,6 +523,7 @@ export function createSharedAssets3D(
     cloudMat,
     voxelItemMat,
     voxelItemMetalMat,
+    voxelItemGemMat,
     voxelItemGlowMat,
     voxelItemEnchantedMat,
   );
@@ -380,7 +625,116 @@ export function createSharedAssets3D(
       8,
       8,
     ),
+    ironIngot: buildVoxelSpriteGeometry(
+      SPRITE_INGOT,
+      buildOrePalette('iron'),
+      0.021,
+      0.038,
+      8,
+      8,
+    ),
+    goldIngot: buildVoxelSpriteGeometry(
+      SPRITE_INGOT,
+      buildOrePalette('gold'),
+      0.021,
+      0.038,
+      8,
+      8,
+    ),
+    diamondGem: buildVoxelSpriteGeometry(
+      SPRITE_DIAMOND,
+      buildOrePalette('diamond'),
+      0.021,
+      0.038,
+      8,
+      8,
+    ),
+    emeraldGem: buildVoxelSpriteGeometry(
+      SPRITE_EMERALD,
+      buildOrePalette('emerald'),
+      0.021,
+      0.038,
+      8,
+      8,
+    ),
   };
+
+  const grassBlockGeo = createAtlasBoxGeometry(1, 1, 1);
+  const oakLogBlockGeo = grassBlockGeo;
+  const tntBlockGeo = grassBlockGeo;
+
+  const cloudGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(4.5, 0.9, 3.2), pos: [0, 0, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(2.8, 0.8, 2.2), pos: [-2.0, -0.1, 0.6], disposeSource: true },
+    { geo: new THREE.BoxGeometry(3.0, 0.85, 2.4), pos: [2.1, 0, -0.4], disposeSource: true },
+  ]);
+
+  const bedWoodGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.18, 0.22, 0.18), pos: [-0.38, 0.11, -0.88], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.18, 0.22, 0.18), pos: [0.38, 0.11, -0.88], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.18, 0.22, 0.18), pos: [-0.38, 0.11, 0.88], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.18, 0.22, 0.18), pos: [0.38, 0.11, 0.88], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.96, 0.16, 1.96), pos: [0, 0.28, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.98, 0.36, 0.08), pos: [0, 0.48, 0.96], disposeSource: true },
+  ]);
+  const bedPillowGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.95, 0.23, 0.14), pos: [0, 0.465, 0.36], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.94, 0.22, 0.54), pos: [0, 0.46, 0.69], disposeSource: true },
+  ]);
+  const bedBlanketGeo = new THREE.BoxGeometry(0.94, 0.22, 1.38);
+  const bedPillowMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    map: mcTex.wool,
+    roughness: 0.9,
+  });
+  materials.push(bedPillowMat);
+
+  const steveHeadAtlasTex = createBoxAtlasTexture(
+    [
+      mcTex.steveHeadSideRight,
+      mcTex.steveHeadSideLeft,
+      mcTex.steveHair,
+      mcTex.steveSkin,
+      mcTex.steveHair,
+      mcTex.steveFace,
+    ],
+    textures,
+  );
+  const steveTorsoAtlasTex = createBoxAtlasTexture(
+    [
+      mcTex.steveTorsoSide,
+      mcTex.steveTorsoSide,
+      mcTex.steveTorsoSide,
+      mcTex.stevePants,
+      mcTex.steveTorsoBack,
+      mcTex.steveTorsoFront,
+    ],
+    textures,
+  );
+  const alexHeadAtlasTex = createBoxAtlasTexture(
+    [
+      mcTex.alexHeadSideRight,
+      mcTex.alexHeadSideLeft,
+      mcTex.alexHair,
+      mcTex.alexSkin,
+      mcTex.alexHair,
+      mcTex.alexFace,
+    ],
+    textures,
+  );
+  const alexTorsoAtlasTex = createBoxAtlasTexture(
+    [
+      mcTex.alexTorsoSide,
+      mcTex.alexTorsoSide,
+      mcTex.alexTorsoSide,
+      mcTex.alexPants,
+      mcTex.alexTorsoBack,
+      mcTex.alexTorsoFront,
+    ],
+    textures,
+  );
+  const botHeadAtlasGeo = createAtlasBoxGeometry(0.46, 0.46, 0.46);
+  const botTorsoAtlasGeo = createAtlasBoxGeometry(0.5, 0.66, 0.26);
 
   const geometries: THREE.BufferGeometry[] = [
     ...Object.values(itemGeos.swords),
@@ -400,11 +754,222 @@ export function createSharedAssets3D(
     itemGeos.enderPearl,
     itemGeos.bridgeEgg,
     itemGeos.golemEgg,
+    itemGeos.ironIngot,
+    itemGeos.goldIngot,
+    itemGeos.diamondGem,
+    itemGeos.emeraldGem,
+    grassBlockGeo,
+    oakLogBlockGeo,
+    tntBlockGeo,
+    cloudGeo,
+    bedWoodGeo,
+    bedPillowGeo,
+    bedBlanketGeo,
+    botHeadAtlasGeo,
+    botTorsoAtlasGeo,
   ];
 
-  return {
+  const villagerHeadAtlasTex = createBoxAtlasTexture(
+    [
+      mcTex.villagerSkin,
+      mcTex.villagerSkin,
+      mcTex.villagerSkin,
+      mcTex.villagerSkin,
+      mcTex.villagerFace,
+      mcTex.villagerSkin,
+    ],
+    textures,
+  );
+  const npcSkinMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: mcTex.villagerSkin,
+    roughness: 0.78,
+  });
+  const npcNoseMat = new THREE.MeshStandardMaterial({
+    color: 0xe6b58f,
+    map: mcTex.villagerSkin,
+    roughness: 0.8,
+  });
+  const npcHeadAtlasMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: villagerHeadAtlasTex,
+    roughness: 0.76,
+  });
+  const npcSolidMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.82,
+  });
+  const npcHatMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: mcTex.villagerHatStraw,
+    roughness: 0.88,
+  });
+  materials.push(npcSkinMat, npcNoseMat, npcHeadAtlasMat, npcSolidMat, npcHatMat);
+
+  const npcHeadAtlasGeo = createAtlasBoxGeometry(0.5, 0.62, 0.5);
+  const npcNoseGeo = new THREE.BoxGeometry(0.14, 0.24, 0.16);
+  const npcApronGeo = new THREE.BoxGeometry(0.46, 0.72, 0.04);
+  const npcBodyRobeGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.6, 0.44, 0.42), pos: [0, 0.34, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.56, 0.68, 0.38), pos: [0, 0.88, 0], disposeSource: true },
+  ]);
+  const npcArmsRobeGeo = mergeTransformedGeometries([
+    {
+      geo: new THREE.BoxGeometry(0.19, 0.42, 0.19),
+      pos: [-0.34, -0.1, 0.1],
+      rot: [-0.72, 0, -0.1],
+      disposeSource: true,
+    },
+    {
+      geo: new THREE.BoxGeometry(0.19, 0.42, 0.19),
+      pos: [0.34, -0.1, 0.1],
+      rot: [-0.72, 0, 0.1],
+      disposeSource: true,
+    },
+    {
+      geo: new THREE.BoxGeometry(0.56, 0.19, 0.21),
+      pos: [0, -0.22, 0.24],
+      rot: [-0.32, 0, 0],
+      disposeSource: true,
+    },
+  ]);
+  const npcSleeveTrimGeo = new THREE.BoxGeometry(0.28, 0.205, 0.225);
+  const npcHandBridgeGeo = new THREE.BoxGeometry(0.2, 0.21, 0.235);
+  const npcBodyAccentGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.14, 0.12, 0.04), pos: [0, 0.6, 0.265], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.08, 0.08, 0.08), pos: [-0.35, 0.69, 0.15], disposeSource: true },
+  ]);
+  const npcUpgAccentGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.14, 0.12, 0.04), pos: [0, 0.6, 0.265], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.08, 0.08, 0.08), pos: [0.35, 0.69, 0.15], disposeSource: true },
+  ]);
+  const npcShopHatGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.78, 0.055, 0.78), pos: [0, 0.56, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.54, 0.14, 0.54), pos: [0, 0.64, 0], disposeSource: true },
+  ]);
+  const npcUpgCrestGeo = new THREE.BoxGeometry(0.14, 0.14, 0.05);
+
+  const buildNpcBundle = (role: 'shop' | 'upgrades'): SharedNpcBundle => {
+    const isShop = role === 'shop';
+    const ribbonHex = isShop ? 0x991b1b : 0x0f5168;
+    const robeMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: isShop ? mcTex.villagerShopRobe : mcTex.villagerUpgradeRobe,
+      roughness: 0.85,
+    });
+    const apronMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: isShop ? mcTex.villagerShopApron : mcTex.villagerUpgradeApron,
+      roughness: 0.8,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: isShop ? 0xfacc15 : 0x38bdf8,
+      emissive: isShop ? 0x78350f : 0x0c4a6e,
+      emissiveIntensity: 0.35,
+      roughness: 0.25,
+      metalness: 0.6,
+    });
+    materials.push(robeMat, apronMat, accentMat);
+
+    const bodySolidGeo = mergeColoredBoxes([
+      { size: [0.2, 0.14, 0.28], pos: [-0.14, 0.07, 0.03], color: 0x2a1a12 },
+      { size: [0.2, 0.14, 0.28], pos: [0.14, 0.07, 0.03], color: 0x2a1a12 },
+      { size: [0.62, 0.12, 0.44], pos: [0, 1.18, 0], color: ribbonHex },
+      { size: [0.62, 0.1, 0.47], pos: [0, 0.6, 0.02], color: 0x452715 },
+      {
+        size: [0.14, 0.22, 0.22],
+        pos: [isShop ? -0.33 : 0.33, 0.64, 0.06],
+        color: isShop ? 0x452715 : ribbonHex,
+      },
+    ]);
+
+    const headSolidParts: Array<{
+      size: [number, number, number];
+      pos: [number, number, number];
+      color: number;
+    }> = [{ size: [0.4, 0.05, 0.03], pos: [0, 0.43, 0.255], color: 0x3b2314 }];
+    if (isShop) {
+      headSolidParts.push({ size: [0.56, 0.055, 0.56], pos: [0, 0.6, 0], color: ribbonHex });
+    } else {
+      headSolidParts.push(
+        { size: [0.54, 0.16, 0.54], pos: [0, 0.61, 0], color: ribbonHex },
+        { size: [0.54, 0.05, 0.12], pos: [0, 0.55, 0.28], color: 0x452715 },
+      );
+    }
+    const headSolidGeo = mergeColoredBoxes(headSolidParts);
+
+    const labelSprite = createTextSprite(
+      isShop ? 'ITEM SHOP' : 'UPGRADES',
+      isShop ? '#fde047' : '#38bdf8',
+    );
+    const labelMat = labelSprite.material as THREE.SpriteMaterial;
+    if (labelMat.map) textures.push(labelMat.map);
+    materials.push(labelMat);
+
+    geometries.push(bodySolidGeo, headSolidGeo);
+    return {
+      robeMat,
+      apronMat,
+      skinMat: npcSkinMat,
+      noseMat: npcNoseMat,
+      headAtlasMat: npcHeadAtlasMat,
+      solidMat: npcSolidMat,
+      accentMat,
+      hatMat: isShop ? npcHatMat : undefined,
+      labelMat,
+      bodyRobeGeo: npcBodyRobeGeo,
+      bodySolidGeo,
+      bodyAccentGeo: isShop ? npcBodyAccentGeo : npcUpgAccentGeo,
+      apronGeo: npcApronGeo,
+      armsRobeGeo: npcArmsRobeGeo,
+      sleeveTrimGeo: npcSleeveTrimGeo,
+      handBridgeGeo: npcHandBridgeGeo,
+      headAtlasGeo: npcHeadAtlasGeo,
+      noseGeo: npcNoseGeo,
+      headSolidGeo,
+      hatGeo: isShop ? npcShopHatGeo : undefined,
+      crestGeo: isShop ? undefined : npcUpgCrestGeo,
+    };
+  };
+
+  geometries.push(
+    npcHeadAtlasGeo,
+    npcNoseGeo,
+    npcApronGeo,
+    npcBodyRobeGeo,
+    npcArmsRobeGeo,
+    npcSleeveTrimGeo,
+    npcHandBridgeGeo,
+    npcBodyAccentGeo,
+    npcUpgAccentGeo,
+    npcShopHatGeo,
+    npcUpgCrestGeo,
+  );
+
+  const npcBundles: Record<'shop' | 'upgrades', SharedNpcBundle> = {
+    shop: buildNpcBundle('shop'),
+    upgrades: buildNpcBundle('upgrades'),
+  };
+
+  const assets: SharedAssets3D = {
     mcTex,
     contactShadowTex,
+    grassBlockGeo,
+    oakLogBlockGeo,
+    tntBlockGeo,
+    cloudGeo,
+    bedWoodGeo,
+    bedPillowGeo,
+    bedBlanketGeo,
+    bedPillowMat,
+    steveHeadAtlasTex,
+    steveTorsoAtlasTex,
+    alexHeadAtlasTex,
+    alexTorsoAtlasTex,
+    botHeadAtlasGeo,
+    botTorsoAtlasGeo,
+    npcBundles,
+    forgeBundles: {},
     blockMats,
     tntMaterial,
     crackMaterials,
@@ -415,13 +980,15 @@ export function createSharedAssets3D(
     cloudMat,
     voxelItemMat,
     voxelItemMetalMat,
+    voxelItemGemMat,
     voxelItemGlowMat,
     voxelItemEnchantedMat,
     itemGeos,
     geometries,
     materials,
-    textures: [...mcTex.all, contactShadowTex],
+    textures,
   };
+  return assets;
 }
 
 /**
@@ -446,20 +1013,25 @@ export function createIslandUndersideGroup(
   hull.scale.set(widthBlocks / (radius * 1.85), 1, depthBlocks / (radius * 1.85));
   group.add(hull);
 
-  const cragGeo = new THREE.ConeGeometry(radius * 0.42, depth * 0.65, 6);
-  cragGeo.rotateX(Math.PI);
+  const baseCrag = new THREE.ConeGeometry(radius * 0.42, depth * 0.65, 6);
+  baseCrag.rotateX(Math.PI);
+  const cragGeo = mergeTransformedGeometries(
+    (
+      [
+        [-0.28, -0.25, 0.56],
+        [0.28, -0.22, 0.52],
+        [-0.24, 0.28, 0.5],
+        [0.26, 0.24, 0.54],
+      ] as const
+    ).map(([ox, oz, s]) => ({
+      geo: baseCrag,
+      pos: [ox * widthBlocks, 4.0 - depth * 0.3 + 0.04, oz * depthBlocks] as [number, number, number],
+      scale: [s, 0.9 + (ox + 0.3) * 0.25, s] as [number, number, number],
+    })),
+  );
+  baseCrag.dispose();
   assets.geometries.push(cragGeo);
-  for (const [ox, oz, s] of [
-    [-0.28, -0.25, 0.56],
-    [0.28, -0.22, 0.52],
-    [-0.24, 0.28, 0.5],
-    [0.26, 0.24, 0.54],
-  ]) {
-    const crag = new THREE.Mesh(cragGeo, assets.rockMatMid);
-    crag.position.set(ox * widthBlocks, 4.0 - depth * 0.3 + 0.04, oz * depthBlocks);
-    crag.scale.set(s, 0.9 + (ox + 0.3) * 0.25, s);
-    group.add(crag);
-  }
+  group.add(new THREE.Mesh(cragGeo, assets.rockMatMid));
 
   if (accentHex !== undefined) {
     const tipGeo = new THREE.OctahedronGeometry(radius * 0.18, 0);
@@ -494,59 +1066,24 @@ export function createBedModel(
   const cx = (foot.x + head.x + 1) * 0.5;
   const cz = (foot.z + head.z + 1) * 0.5;
   group.position.set(cx, foot.y, cz);
-  // Orient local +Z from foot -> head
-  const ang = Math.atan2(head.x - foot.x, head.z - foot.z);
-  group.rotation.y = ang;
+  group.rotation.y = Math.atan2(head.x - foot.x, head.z - foot.z);
 
   const blanketMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(teamColor),
+    color: getColorHexCached(teamColor),
     map: assets.mcTex.wool,
     roughness: 0.85,
   });
-  const pillowMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    map: assets.mcTex.wool,
-    roughness: 0.9,
-  });
-  assets.materials.push(blanketMat, pillowMat);
+  assets.materials.push(blanketMat);
 
-  // 4 Wooden legs
-  const legGeo = new THREE.BoxGeometry(0.18, 0.22, 0.18);
-  assets.geometries.push(legGeo);
-  for (const [lx, lz] of [
-    [-0.38, -0.88],
-    [0.38, -0.88],
-    [-0.38, 0.88],
-    [0.38, 0.88],
-  ]) {
-    const leg = new THREE.Mesh(legGeo, assets.woodMat);
-    leg.position.set(lx, 0.11, lz);
-    group.add(leg);
-  }
+  const woodMesh = new THREE.Mesh(assets.bedWoodGeo, assets.woodMat);
+  woodMesh.castShadow = true;
 
-  // Plank base
-  const frameGeo = new THREE.BoxGeometry(0.96, 0.16, 1.96);
-  assets.geometries.push(frameGeo);
-  const frame = new THREE.Mesh(frameGeo, assets.woodMat);
-  frame.position.set(0, 0.28, 0);
-  frame.castShadow = true;
-  group.add(frame);
-
-  // Team colored blanket (foot + torso)
-  const blanketGeo = new THREE.BoxGeometry(0.94, 0.22, 1.38);
-  assets.geometries.push(blanketGeo);
-  const blanket = new THREE.Mesh(blanketGeo, blanketMat);
+  const blanket = new THREE.Mesh(assets.bedBlanketGeo, blanketMat);
   blanket.position.set(0, 0.46, -0.28);
   blanket.castShadow = true;
-  group.add(blanket);
 
-  // White pillow (head end)
-  const pillowGeo = new THREE.BoxGeometry(0.94, 0.22, 0.56);
-  assets.geometries.push(pillowGeo);
-  const pillow = new THREE.Mesh(pillowGeo, pillowMat);
-  pillow.position.set(0, 0.46, 0.69);
-  pillow.castShadow = true;
-  group.add(pillow);
+  const pillowMesh = new THREE.Mesh(assets.bedPillowGeo, assets.bedPillowMat);
+  group.add(woodMesh, blanket, pillowMesh);
 
   return group;
 }
@@ -559,283 +1096,288 @@ export function createNpcModel(
   assets: SharedAssets3D,
 ): THREE.Group {
   const group = new THREE.Group();
-  const isShop = role === 'shop';
+  const b = assets.npcBundles[role];
 
-  const robeMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: isShop ? assets.mcTex.villagerShopRobe : assets.mcTex.villagerUpgradeRobe,
-    roughness: 0.85,
-  });
-  const apronMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: isShop ? assets.mcTex.villagerShopApron : assets.mcTex.villagerUpgradeApron,
-    roughness: 0.8,
-  });
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: assets.mcTex.villagerSkin,
-    roughness: 0.78,
-  });
-  const faceMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: assets.mcTex.villagerFace,
-    roughness: 0.76,
-  });
-  const noseMat = new THREE.MeshStandardMaterial({
-    color: 0xe6b58f,
-    map: assets.mcTex.villagerSkin,
-    roughness: 0.8,
-  });
-  const bootMat = new THREE.MeshStandardMaterial({ color: 0x2a1a12, roughness: 0.9 });
-  const beltMat = new THREE.MeshStandardMaterial({ color: 0x452715, roughness: 0.84 });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: isShop ? 0xfacc15 : 0x38bdf8,
-    emissive: isShop ? 0x78350f : 0x0c4a6e,
-    emissiveIntensity: 0.35,
-    roughness: 0.25,
-    metalness: 0.6,
-  });
-  const hatMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: assets.mcTex.villagerHatStraw,
-    roughness: 0.88,
-  });
-  const ribbonMat = new THREE.MeshStandardMaterial({
-    color: isShop ? 0x991b1b : 0x0f5168,
-    roughness: 0.75,
-  });
-  assets.materials.push(
-    robeMat,
-    apronMat,
-    skinMat,
-    faceMat,
-    noseMat,
-    bootMat,
-    beltMat,
-    accentMat,
-    hatMat,
-    ribbonMat,
-  );
-
-  // 1. Boots peeking under robe hem
-  const bootGeo = new THREE.BoxGeometry(0.2, 0.14, 0.28);
-  assets.geometries.push(bootGeo);
-  const bootL = new THREE.Mesh(bootGeo, bootMat);
-  bootL.position.set(-0.14, 0.07, 0.03);
-  const bootR = new THREE.Mesh(bootGeo, bootMat);
-  bootR.position.set(0.14, 0.07, 0.03);
-  group.add(bootL, bootR);
-
-  // 2. Lower Robe Skirt + Upper Coat + Textured Front Apron + Belt & Buckle
-  const skirtGeo = new THREE.BoxGeometry(0.6, 0.44, 0.42);
-  const torsoGeo = new THREE.BoxGeometry(0.56, 0.68, 0.38);
-  const apronGeo = new THREE.BoxGeometry(0.46, 0.72, 0.04);
-  const collarGeo = new THREE.BoxGeometry(0.62, 0.12, 0.44);
-  const beltGeo = new THREE.BoxGeometry(0.62, 0.1, 0.47);
-  const buckleGeo = new THREE.BoxGeometry(0.14, 0.12, 0.04);
-  assets.geometries.push(skirtGeo, torsoGeo, apronGeo, collarGeo, beltGeo, buckleGeo);
-
-  const skirt = new THREE.Mesh(skirtGeo, robeMat);
-  skirt.position.set(0, 0.34, 0);
-  skirt.castShadow = true;
-
-  const torso = new THREE.Mesh(torsoGeo, robeMat);
-  torso.position.set(0, 0.88, 0);
-  torso.castShadow = true;
-
-  const apron = new THREE.Mesh(apronGeo, apronMat);
+  const bodyRobe = new THREE.Mesh(b.bodyRobeGeo, b.robeMat);
+  bodyRobe.castShadow = true;
+  const bodySolid = new THREE.Mesh(b.bodySolidGeo, b.solidMat);
+  const bodyAccent = new THREE.Mesh(b.bodyAccentGeo, b.accentMat);
+  const apron = new THREE.Mesh(b.apronGeo, b.apronMat);
   apron.position.set(0, 0.74, 0.225);
+  group.add(bodyRobe, bodySolid, bodyAccent, apron);
 
-  const collar = new THREE.Mesh(collarGeo, ribbonMat);
-  collar.position.set(0, 1.18, 0);
-
-  const belt = new THREE.Mesh(beltGeo, beltMat);
-  belt.position.set(0, 0.6, 0.02);
-
-  const buckle = new THREE.Mesh(buckleGeo, accentMat);
-  buckle.position.set(0, 0.6, 0.265);
-
-  group.add(skirt, torso, apron, collar, belt, buckle);
-
-  // 3. Role Hip Prop (Merchant Coin/Emerald Satchel or Scholarly Tome)
-  const propGeo = new THREE.BoxGeometry(0.14, 0.22, 0.22);
-  const gemGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
-  assets.geometries.push(propGeo, gemGeo);
-  const hipProp = new THREE.Mesh(propGeo, isShop ? beltMat : ribbonMat);
-  hipProp.position.set(isShop ? -0.33 : 0.33, 0.64, 0.06);
-  const hipAccent = new THREE.Mesh(gemGeo, accentMat);
-  hipAccent.position.set(isShop ? -0.35 : 0.35, 0.69, 0.15);
-  group.add(hipProp, hipAccent);
-
-  // 4. Authentic Folded Minecraft Villager Arms ("Hmm" pose)
   const armsPivot = new THREE.Group();
   armsPivot.position.set(0, 1.04, 0.06);
   group.add(armsPivot);
 
-  const upperArmGeo = new THREE.BoxGeometry(0.19, 0.42, 0.19);
-  const forearmGeo = new THREE.BoxGeometry(0.56, 0.19, 0.21);
-  const sleeveTrimGeo = new THREE.BoxGeometry(0.28, 0.205, 0.225);
-  const cuffGeo = new THREE.BoxGeometry(0.2, 0.21, 0.235);
-  assets.geometries.push(upperArmGeo, forearmGeo, sleeveTrimGeo, cuffGeo);
-
-  const armL = new THREE.Mesh(upperArmGeo, robeMat);
-  armL.position.set(-0.34, -0.1, 0.1);
-  armL.rotation.set(-0.72, 0, -0.1);
-
-  const armR = new THREE.Mesh(upperArmGeo, robeMat);
-  armR.position.set(0.34, -0.1, 0.1);
-  armR.rotation.set(-0.72, 0, 0.1);
-
-  const crossedForearms = new THREE.Mesh(forearmGeo, robeMat);
-  crossedForearms.position.set(0, -0.22, 0.24);
-  crossedForearms.rotation.x = -0.32;
-
-  const sleeveTrim = new THREE.Mesh(sleeveTrimGeo, ribbonMat);
+  const armsRobe = new THREE.Mesh(b.armsRobeGeo, b.robeMat);
+  const sleeveTrim = new THREE.Mesh(b.sleeveTrimGeo, b.robeMat);
   sleeveTrim.position.set(0, -0.22, 0.245);
   sleeveTrim.rotation.x = -0.32;
-
-  const handBridge = new THREE.Mesh(cuffGeo, skinMat);
+  const handBridge = new THREE.Mesh(b.handBridgeGeo, b.skinMat);
   handBridge.position.set(0, -0.22, 0.255);
   handBridge.rotation.x = -0.32;
+  armsPivot.add(armsRobe, sleeveTrim, handBridge);
 
-  armsPivot.add(armL, armR, crossedForearms, sleeveTrim, handBridge);
-
-  // 5. Detailed Minecraft Villager Head + 3D Nose + Role Hat/Crown
   const headPivot = new THREE.Group();
   headPivot.position.set(0, 1.24, 0);
   group.add(headPivot);
 
-  const headGeo = new THREE.BoxGeometry(0.5, 0.62, 0.5);
-  const noseGeo = new THREE.BoxGeometry(0.14, 0.24, 0.16);
-  const browGeo = new THREE.BoxGeometry(0.4, 0.05, 0.03);
-  assets.geometries.push(headGeo, noseGeo, browGeo);
-
-  const head = new THREE.Mesh(headGeo, [
-    skinMat,
-    skinMat,
-    skinMat,
-    skinMat,
-    faceMat,
-    skinMat,
-  ]);
+  const head = new THREE.Mesh(b.headAtlasGeo, b.headAtlasMat);
   head.position.set(0, 0.31, 0);
   head.castShadow = true;
-
-  const browMat = new THREE.MeshStandardMaterial({ color: 0x3b2314, roughness: 0.9 });
-  assets.materials.push(browMat);
-  const browRidge = new THREE.Mesh(browGeo, browMat);
-  browRidge.position.set(0, 0.43, 0.255);
-
-  const nose = new THREE.Mesh(noseGeo, noseMat);
+  const nose = new THREE.Mesh(b.noseGeo, b.noseMat);
   nose.position.set(0, 0.18, 0.29);
+  const headSolid = new THREE.Mesh(b.headSolidGeo, b.solidMat);
+  headPivot.add(head, nose, headSolid);
 
-  headPivot.add(head, browRidge, nose);
-
-  if (isShop) {
-    // Wide-brimmed Minecraft Merchant Straw Hat
-    const brimGeo = new THREE.BoxGeometry(0.78, 0.055, 0.78);
-    const crownGeo = new THREE.BoxGeometry(0.54, 0.14, 0.54);
-    const hatBandGeo = new THREE.BoxGeometry(0.56, 0.055, 0.56);
-    assets.geometries.push(brimGeo, crownGeo, hatBandGeo);
-    const brim = new THREE.Mesh(brimGeo, hatMat);
-    brim.position.set(0, 0.56, 0);
-    brim.castShadow = true;
-    const crown = new THREE.Mesh(crownGeo, hatMat);
-    crown.position.set(0, 0.64, 0);
-    const band = new THREE.Mesh(hatBandGeo, ribbonMat);
-    band.position.set(0, 0.6, 0);
-    headPivot.add(brim, crown, band);
-  } else {
-    // Upgrades Scholar / Armorer Cap with Glowing Diamond Crest
-    const capGeo = new THREE.BoxGeometry(0.54, 0.16, 0.54);
-    const visorGeo = new THREE.BoxGeometry(0.54, 0.05, 0.12);
-    const crestGeo = new THREE.BoxGeometry(0.14, 0.14, 0.05);
-    assets.geometries.push(capGeo, visorGeo, crestGeo);
-    const cap = new THREE.Mesh(capGeo, ribbonMat);
-    cap.position.set(0, 0.61, 0);
-    const visor = new THREE.Mesh(visorGeo, beltMat);
-    visor.position.set(0, 0.55, 0.28);
-    const crest = new THREE.Mesh(crestGeo, accentMat);
+  if (b.hatGeo && b.hatMat) {
+    headPivot.add(new THREE.Mesh(b.hatGeo, b.hatMat));
+  } else if (b.crestGeo) {
+    const crest = new THREE.Mesh(b.crestGeo, b.accentMat);
     crest.position.set(0, 0.63, 0.28);
     crest.rotation.z = Math.PI / 4;
-    headPivot.add(cap, visor, crest);
+    headPivot.add(crest);
   }
 
   group.userData = { headPivot, armsPivot };
 
-  const label = createTextSprite(
-    isShop ? 'ITEM SHOP' : 'UPGRADES',
-    isShop ? '#fde047' : '#38bdf8',
-    assets,
-  );
+  const label = new THREE.Sprite(b.labelMat);
+  label.scale.set(1.38, 0.35, 1);
   label.position.set(0, 2.2, 0);
   group.add(label);
 
   return group;
 }
 
+export function createLobbyStationModel(
+  station: LobbyStationSpec,
+  assets: SharedAssets3D,
+): {
+  group: THREE.Group;
+  ringMesh: THREE.Mesh;
+  portalCore?: THREE.Mesh;
+} {
+  const accentHex = getColorHexCached(station.accentHex);
+
+  if (station.npcRole === 'portal') {
+    const group = new THREE.Group();
+
+    const curtainGeo = new THREE.BoxGeometry(4.8, 4.6, 0.24);
+    const curtainMat = new THREE.MeshStandardMaterial({
+      color: 0x7c3aed,
+      emissive: 0x6d28d9,
+      emissiveIntensity: 0.95,
+      transparent: true,
+      opacity: 0.62,
+      roughness: 0.15,
+      metalness: 0.2,
+      depthWrite: false,
+    });
+    const curtain = new THREE.Mesh(curtainGeo, curtainMat);
+    curtain.position.set(0, 2.35, 0);
+    group.add(curtain);
+
+    const coreGeo = new THREE.OctahedronGeometry(0.55, 0);
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 0.85,
+      roughness: 0.15,
+      metalness: 0.5,
+      flatShading: true,
+    });
+    const portalCore = new THREE.Mesh(coreGeo, coreMat);
+    portalCore.position.set(0, 2.35, 0.26);
+    group.add(portalCore);
+
+    const ringGeo = new THREE.TorusGeometry(1.15, 0.06, 6, 28);
+    ringGeo.rotateX(Math.PI / 2);
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: 0.65,
+      roughness: 0.2,
+      metalness: 0.4,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.04;
+    group.add(ringMesh);
+
+    const label = createTextSprite(station.title, station.accentHex, assets);
+    label.scale.set(2.1, 0.52, 1);
+    label.position.set(0, 5.2, 0.2);
+    group.add(label);
+
+    assets.geometries.push(curtainGeo, coreGeo, ringGeo);
+    assets.materials.push(curtainMat, coreMat, ringMat);
+    return { group, ringMesh, portalCore };
+  }
+
+  const group = createNpcModel(station.npcRole, assets);
+  // Replace default Shop/Upgrades sprite with station's custom title sprite
+  const lastChild = group.children[group.children.length - 1];
+  if (lastChild instanceof THREE.Sprite) {
+    group.remove(lastChild);
+  }
+  const label = createTextSprite(station.title, station.accentHex, assets);
+  label.scale.set(1.75, 0.44, 1);
+  label.position.set(0, 2.26, 0);
+  group.add(label);
+
+  const ringGeo = new THREE.RingGeometry(0.56, 0.72, 24);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: accentHex,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+  ringMesh.position.y = 0.025;
+  group.add(ringMesh);
+
+  assets.geometries.push(ringGeo);
+  assets.materials.push(ringMat);
+  return { group, ringMesh };
+}
+
 /**
- * Floating Generator Crystal (Iron/Gold Forge or Diamond/Emerald Spawner).
+ * Floating Generator Crystal (Iron/Gold Forge Hearth or Diamond/Emerald Spawner).
  */
 export function createForgeModel(
   type: ResourceType,
   assets: SharedAssets3D,
-): { group: THREE.Group; crystal: THREE.Mesh; ring: THREE.Mesh } {
+): { group: THREE.Group; crystal: THREE.Mesh; ring: THREE.Mesh; baseY: number } {
+  let b = assets.forgeBundles[type];
+  if (!b) {
+    const colorMap: Record<ResourceType, number> = {
+      iron: 0xe2e8f0,
+      gold: 0xfacc15,
+      diamond: 0x22d3ee,
+      emerald: 0x10b981,
+    };
+    const col = colorMap[type];
+    const isGem = type === 'diamond' || type === 'emerald';
+    const crystalMat = isGem
+      ? new THREE.MeshStandardMaterial({
+          color: col,
+          emissive: col,
+          emissiveIntensity: 0.45,
+          roughness: 0.16,
+          metalness: 0.45,
+          flatShading: true,
+        })
+      : assets.voxelItemMetalMat;
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: col,
+      emissive: col,
+      emissiveIntensity: isGem ? 0.55 : 0.25,
+      roughness: 0.22,
+      metalness: 0.65,
+    });
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: isGem
+        ? type === 'diamond'
+          ? assets.mcTex.diamondOre
+          : assets.mcTex.emeraldOre
+        : assets.mcTex.forgeBlock,
+      roughness: 0.6,
+    });
+    assets.materials.push(ringMat, rimMat);
+    if (isGem) assets.materials.push(crystalMat);
+
+    const crystalGeo = isGem
+      ? new THREE.OctahedronGeometry(0.36, 0)
+      : type === 'gold'
+        ? assets.itemGeos.goldIngot
+        : assets.itemGeos.ironIngot;
+    const ringGeo = new THREE.TorusGeometry(isGem ? 0.46 : 0.38, 0.036, 6, 18);
+    ringGeo.rotateX(Math.PI / 2);
+    const rimGeo = new THREE.BoxGeometry(isGem ? 0.86 : 0.72, 0.08, isGem ? 0.86 : 0.72);
+    assets.geometries.push(ringGeo, rimGeo);
+    if (isGem) assets.geometries.push(crystalGeo);
+
+    let labelMat: THREE.SpriteMaterial | undefined;
+    if (isGem) {
+      const sprite = createTextSprite(
+        type === 'diamond' ? 'DIAMOND' : 'EMERALD',
+        type === 'diamond' ? '#38bdf8' : '#34d399',
+        assets,
+      );
+      labelMat = sprite.material as THREE.SpriteMaterial;
+    }
+
+    b = {
+      rimGeo,
+      ringGeo,
+      crystalGeo,
+      rimMat,
+      ringMat,
+      crystalMat,
+      labelMat,
+      isGem,
+      baseY: isGem ? 1.32 : 0.72,
+    };
+    assets.forgeBundles[type] = b;
+  }
+
   const group = new THREE.Group();
-  const colorMap: Record<ResourceType, number> = {
-    iron: 0xe2e8f0,
-    gold: 0xfacc15,
-    diamond: 0x38bdf8,
-    emerald: 0x34d399,
-  };
-  const col = colorMap[type];
+  const rim = new THREE.Mesh(b.rimGeo, b.rimMat);
+  rim.position.y = 0.04;
+  group.add(rim);
 
-  const crystalMat = new THREE.MeshStandardMaterial({
-    color: col,
-    emissive: col,
-    emissiveIntensity: type === 'diamond' || type === 'emerald' ? 0.55 : 0.22,
-    roughness: 0.22,
-    metalness: 0.6,
-  });
-  assets.materials.push(crystalMat);
-
-  const crystalGeo =
-    type === 'diamond' || type === 'emerald'
-      ? new THREE.BoxGeometry(0.58, 0.58, 0.58)
-      : new THREE.BoxGeometry(0.42, 0.22, 0.24);
-  const ringGeo = new THREE.TorusGeometry(0.42, 0.035, 6, 16);
-  ringGeo.rotateX(Math.PI / 2);
-  assets.geometries.push(crystalGeo, ringGeo);
-
-  const crystal = new THREE.Mesh(crystalGeo, crystalMat);
-  crystal.position.y = type === 'diamond' || type === 'emerald' ? 1.35 : 0.65;
+  const crystal = new THREE.Mesh(b.crystalGeo, b.crystalMat);
+  crystal.position.y = b.baseY;
+  if (b.isGem) {
+    crystal.scale.set(0.92, 1.35, 0.92);
+  } else {
+    crystal.scale.setScalar(1.45);
+  }
   group.add(crystal);
 
-  const ring = new THREE.Mesh(ringGeo, crystalMat);
+  const ring = new THREE.Mesh(b.ringGeo, b.ringMat);
   ring.position.y = 0.14;
   group.add(ring);
 
-  if (type === 'diamond' || type === 'emerald') {
-    const label = createTextSprite(
-      type === 'diamond' ? 'DIAMOND' : 'EMERALD',
-      type === 'diamond' ? '#38bdf8' : '#34d399',
-      assets,
-    );
-    label.position.set(0, 2.25, 0);
+  if (b.labelMat) {
+    const label = new THREE.Sprite(b.labelMat);
+    label.scale.set(1.38, 0.35, 1);
+    label.position.set(0, 2.3, 0);
     group.add(label);
   }
 
-  return { group, crystal, ring };
+  return { group, crystal, ring, baseY: b.baseY };
+}
+
+export interface ActorModelEquipCache {
+  isInvis: boolean;
+  isFlashing: boolean;
+  armorTier: ArmorTier;
+  swordTier: SwordTier;
+  pickTier: ToolTier;
+  axeTier: ToolTier;
+  heldKind: ItemSlotKind | undefined;
+  hasSharpness: boolean;
+  isGolem: boolean;
+  teamColor: string;
 }
 
 export interface ActorModelRig {
   group: THREE.Group;
   bodyGroup: THREE.Group;
   headGroup: THREE.Group;
+  headMesh: THREE.Mesh;
+  torsoMesh: THREE.Mesh;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
   leftArm: THREE.Mesh;
+  leftHandMesh: THREE.Mesh;
   rightArm: THREE.Group;
+  rightArmMesh: THREE.Mesh;
+  rightHandMesh: THREE.Mesh;
   weaponSword: THREE.Mesh;
   weaponBow: THREE.Group;
   weaponTool: THREE.Mesh;
@@ -844,22 +1386,246 @@ export interface ActorModelRig {
   weaponItem: THREE.Mesh;
   chestArmor: THREE.Mesh;
   helmetCap: THREE.Mesh;
-  torsoTrim: THREE.Mesh;
-  capePivot: THREE.Group;
-  hairGroups: Record<Exclude<AvatarHairStyleId, 'none'>, THREE.Group>;
-  accessoryGroups: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Group>;
+  torsoTrim: THREE.Mesh | null;
+  teamArmband: THREE.Mesh;
+  capePivot: THREE.Group | null;
+  alexHairAccent: THREE.Mesh | null;
+  faceFeatureMeshes: THREE.Mesh[];
+  hairGroups: Partial<Record<Exclude<AvatarHairStyleId, 'none'>, THREE.Object3D>>;
+  accessoryGroups: Partial<Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Object3D>>;
   armorMat: THREE.MeshStandardMaterial;
   blockMat: THREE.MeshStandardMaterial;
   tunicMat: THREE.MeshStandardMaterial;
-  trimMat: THREE.MeshStandardMaterial;
+  trimMat: THREE.MeshStandardMaterial | null;
+  armbandMat: THREE.MeshStandardMaterial;
   pantsMat: THREE.MeshStandardMaterial;
   headMat: THREE.MeshStandardMaterial;
-  eyeMat: THREE.MeshStandardMaterial;
-  hairMat: THREE.MeshStandardMaterial;
-  capeMat: THREE.MeshStandardMaterial;
+  eyeMat: THREE.MeshStandardMaterial | null;
+  hairMat: THREE.MeshStandardMaterial | null;
+  capeMat: THREE.MeshStandardMaterial | null;
+  flashMats: THREE.MeshStandardMaterial[];
   shadowDisc: THREE.Mesh;
   hpBarBg: THREE.Mesh;
   hpBarFill: THREE.Mesh;
+  nameTagSprite: THREE.Sprite | null;
+  lastEquip?: ActorModelEquipCache;
+}
+
+interface SharedActorGeos {
+  shadowGeoPlayer: THREE.CircleGeometry;
+  shadowGeoGolem: THREE.CircleGeometry;
+  legGeo: THREE.BoxGeometry;
+  legAtlasGeo: THREE.BoxGeometry;
+  torsoGeo: THREE.BoxGeometry;
+  trimGeo: THREE.BoxGeometry;
+  chestGeo: THREE.BoxGeometry;
+  capeGeo: THREE.BoxGeometry;
+  headGeo: THREE.BoxGeometry;
+  helmetGeo: THREE.BoxGeometry;
+  scleraPairGeo: THREE.BufferGeometry;
+  eyePairGeo: THREE.BufferGeometry;
+  hairGeos: Record<Exclude<AvatarHairStyleId, 'none'>, THREE.BufferGeometry>;
+  alexHairMergedGeo: THREE.BufferGeometry;
+  alexPonytailMat: THREE.MeshStandardMaterial;
+  accessoryGeos: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.BufferGeometry>;
+  sleeveArmGeo: THREE.BoxGeometry;
+  sleeveArmAtlasGeo: THREE.BoxGeometry;
+  handArmGeo: THREE.BoxGeometry;
+  handArmAtlasGeo: THREE.BoxGeometry;
+  armbandGeo: THREE.BoxGeometry;
+  blockGeo: THREE.BoxGeometry;
+  hpBgGeo: THREE.PlaneGeometry;
+  hpFillGeo: THREE.PlaneGeometry;
+  hpBgMat: THREE.MeshBasicMaterial;
+}
+
+const sharedActorGeosCache = new WeakMap<SharedAssets3D, SharedActorGeos>();
+
+function getSharedActorGeos(assets: SharedAssets3D): SharedActorGeos {
+  const cached = sharedActorGeosCache.get(assets);
+  if (cached) return cached;
+
+  const shadowGeoPlayer = new THREE.CircleGeometry(0.42, 12);
+  shadowGeoPlayer.rotateX(-Math.PI / 2);
+  const shadowGeoGolem = new THREE.CircleGeometry(0.56, 12);
+  shadowGeoGolem.rotateX(-Math.PI / 2);
+
+  const legGeo = new THREE.BoxGeometry(0.22, 0.68, 0.24);
+  const legAtlasGeo = createAtlasBoxGeometry(0.22, 0.68, 0.24);
+  const torsoGeo = new THREE.BoxGeometry(0.5, 0.66, 0.26);
+  const trimGeo = new THREE.BoxGeometry(0.22, 0.22, 0.275);
+  const chestGeo = new THREE.BoxGeometry(0.55, 0.62, 0.31);
+  const capeGeo = new THREE.BoxGeometry(0.46, 0.84, 0.045);
+
+  const headGeo = new THREE.BoxGeometry(0.46, 0.46, 0.46);
+  const helmetGeo = new THREE.BoxGeometry(0.5, 0.16, 0.5);
+
+  const scleraPairGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.1, 0.075, 0.03), pos: [-0.115, 0.24, -0.222], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.1, 0.075, 0.03), pos: [0.115, 0.24, -0.222], disposeSource: true },
+  ]);
+  const eyePairGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.065, 0.072, 0.038), pos: [-0.1, 0.24, -0.228], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.065, 0.072, 0.038), pos: [0.1, 0.24, -0.228], disposeSource: true },
+  ]);
+
+  const baseHairParts = [
+    { geo: new THREE.BoxGeometry(0.49, 0.1, 0.49), pos: [0, 0.44, 0] as [number, number, number], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.49, 0.34, 0.1), pos: [0, 0.25, 0.21] as [number, number, number], disposeSource: true },
+  ];
+  const classicHairGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.49, 0.1, 0.49), pos: [0, 0.44, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.49, 0.34, 0.1), pos: [0, 0.25, 0.21], disposeSource: true },
+  ]);
+  const spikyHairGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.49, 0.1, 0.49), pos: [0, 0.44, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.49, 0.34, 0.1), pos: [0, 0.25, 0.21], disposeSource: true },
+    ...(
+      [
+        [-0.14, 0.52, -0.06, -0.25],
+        [0.14, 0.52, -0.06, -0.25],
+        [0, 0.54, -0.08, -0.2],
+        [-0.09, 0.51, 0.1, 0.25],
+        [0.09, 0.51, 0.1, 0.25],
+      ] as const
+    ).map(([sx, sy, sz, rx]) => ({
+      geo: new THREE.BoxGeometry(0.12, 0.14, 0.12),
+      pos: [sx, sy, sz] as [number, number, number],
+      rot: [rx, 0, 0] as [number, number, number],
+      disposeSource: true,
+    })),
+  ]);
+  const sweptHairGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.49, 0.1, 0.49), pos: [0, 0.44, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.49, 0.34, 0.1), pos: [0, 0.25, 0.21], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.26, 0.08, 0.06), pos: [-0.1, 0.37, -0.23], rot: [0, 0, 0.22], disposeSource: true },
+  ]);
+  const longHairGeo = mergeTransformedGeometries([
+    ...baseHairParts,
+    { geo: new THREE.BoxGeometry(0.48, 0.42, 0.09), pos: [0, 0.02, 0.21], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.08, 0.34, 0.2), pos: [-0.24, 0.2, 0.04], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.08, 0.34, 0.2), pos: [0.24, 0.2, 0.04], disposeSource: true },
+  ]);
+
+  const alexHairMergedGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.14, 0.34, 0.08), pos: [0.08, -0.02, 0.245], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.08, 0.22, 0.14), pos: [0.24, 0.06, 0.12], disposeSource: true },
+  ]);
+  const alexPonytailMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: assets.mcTex.alexHair,
+    roughness: 0.85,
+  });
+
+  const crownGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.49, 0.09, 0.49), pos: [0, 0.5, 0], disposeSource: true },
+    ...(
+      [
+        [-0.17, -0.17],
+        [0.17, -0.17],
+        [-0.17, 0.17],
+        [0.17, 0.17],
+        [0, -0.18],
+      ] as const
+    ).map(([px, pz]) => ({
+      geo: new THREE.BoxGeometry(0.08, 0.11, 0.08),
+      pos: [px, 0.58, pz] as [number, number, number],
+      disposeSource: true,
+    })),
+  ]);
+  const headbandGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.49, 0.075, 0.49), pos: [0, 0.34, 0], disposeSource: true },
+  ]);
+  const hornsGeo = mergeTransformedGeometries([
+    { geo: new THREE.BoxGeometry(0.08, 0.2, 0.08), pos: [-0.22, 0.51, -0.05], rot: [-0.25, 0, 0.38], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.08, 0.2, 0.08), pos: [0.22, 0.51, -0.05], rot: [-0.25, 0, -0.38], disposeSource: true },
+  ]);
+  const haloRaw = new THREE.TorusGeometry(0.22, 0.035, 8, 20);
+  haloRaw.rotateX(Math.PI / 2);
+  haloRaw.translate(0, 0.6, 0);
+
+  const sleeveArmGeo = new THREE.BoxGeometry(0.2, 0.36, 0.22);
+  const sleeveArmAtlasGeo = createAtlasBoxGeometry(0.2, 0.36, 0.22);
+  const handArmGeo = new THREE.BoxGeometry(0.195, 0.26, 0.215);
+  const handArmAtlasGeo = createAtlasBoxGeometry(0.195, 0.26, 0.215);
+  const armbandGeo = new THREE.BoxGeometry(0.22, 0.095, 0.24);
+  const blockGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
+  const hpBgGeo = new THREE.PlaneGeometry(0.95, 0.11);
+  const hpFillGeo = new THREE.PlaneGeometry(0.89, 0.07);
+  const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+
+  assets.geometries.push(
+    shadowGeoPlayer,
+    shadowGeoGolem,
+    legGeo,
+    legAtlasGeo,
+    torsoGeo,
+    trimGeo,
+    chestGeo,
+    capeGeo,
+    headGeo,
+    helmetGeo,
+    scleraPairGeo,
+    eyePairGeo,
+    classicHairGeo,
+    spikyHairGeo,
+    sweptHairGeo,
+    longHairGeo,
+    alexHairMergedGeo,
+    crownGeo,
+    headbandGeo,
+    hornsGeo,
+    haloRaw,
+    sleeveArmGeo,
+    sleeveArmAtlasGeo,
+    handArmGeo,
+    handArmAtlasGeo,
+    armbandGeo,
+    blockGeo,
+    hpBgGeo,
+    hpFillGeo,
+  );
+  assets.materials.push(alexPonytailMat, hpBgMat);
+
+  const built: SharedActorGeos = {
+    shadowGeoPlayer,
+    shadowGeoGolem,
+    legGeo,
+    legAtlasGeo,
+    torsoGeo,
+    trimGeo,
+    chestGeo,
+    capeGeo,
+    headGeo,
+    helmetGeo,
+    scleraPairGeo,
+    eyePairGeo,
+    hairGeos: {
+      classic: classicHairGeo,
+      spiky: spikyHairGeo,
+      swept: sweptHairGeo,
+      long: longHairGeo,
+    },
+    alexHairMergedGeo,
+    alexPonytailMat,
+    accessoryGeos: {
+      crown: crownGeo,
+      headband: headbandGeo,
+      horns: hornsGeo,
+      halo: haloRaw,
+    },
+    sleeveArmGeo,
+    sleeveArmAtlasGeo,
+    handArmGeo,
+    handArmAtlasGeo,
+    armbandGeo,
+    blockGeo,
+    hpBgGeo,
+    hpFillGeo,
+    hpBgMat,
+  };
+  sharedActorGeosCache.set(assets, built);
+  return built;
 }
 
 /**
@@ -871,7 +1637,11 @@ export function createActorModelRig(
   isPlayer: boolean,
   isGolem: boolean,
   assets: SharedAssets3D,
+  options?: { needCustomOverlays?: boolean },
 ): ActorModelRig {
+  const shared = getSharedActorGeos(assets);
+  const needCustomOverlays = options?.needCustomOverlays ?? isPlayer;
+
   const group = new THREE.Group();
   const bodyGroup = new THREE.Group();
   group.add(bodyGroup);
@@ -879,16 +1649,16 @@ export function createActorModelRig(
   const scaleMult = isGolem ? 1.38 : 1.0;
   bodyGroup.scale.setScalar(scaleMult);
 
-  const tunicColor = isGolem ? 0xcbd5e1 : new THREE.Color(teamColor).getHex();
+  const teamHex = getColorHexCached(teamColor);
+  const tunicColor = isGolem ? 0xcbd5e1 : teamHex;
   const tunicMat = new THREE.MeshStandardMaterial({ color: tunicColor, roughness: 0.78 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55 });
   const armorMat = new THREE.MeshStandardMaterial({
     color: ARMOR_TIER_HEX.leather,
     roughness: 0.32,
     metalness: 0.62,
   });
   const blockMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(teamColor).getHex(),
+    color: teamHex,
     map: assets.mcTex.wool,
     roughness: 0.88,
   });
@@ -897,259 +1667,156 @@ export function createActorModelRig(
     roughness: 0.7,
   });
   const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 });
-  const scleraMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.85 });
-  const capeMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.75 });
-  const goldHatMat = new THREE.MeshStandardMaterial({
-    color: 0xfacc15,
-    roughness: 0.3,
-    metalness: 0.65,
+  const armbandMat = new THREE.MeshStandardMaterial({
+    color: teamHex,
+    roughness: 0.7,
   });
-  const bandMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.7 });
-  const hornMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 });
-  const haloMat = new THREE.MeshStandardMaterial({
-    color: 0xfde047,
-    emissive: 0xfacc15,
-    emissiveIntensity: 0.8,
-    roughness: 0.25,
-  });
-
   const hpFillMat = new THREE.MeshBasicMaterial({
-    color: isPlayer ? 0x22c55e : new THREE.Color(teamColor).getHex(),
+    color: isPlayer ? 0x22c55e : teamHex,
   });
-  const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-  assets.materials.push(
-    tunicMat,
-    trimMat,
-    armorMat,
-    blockMat,
-    headMat,
-    pantsMat,
-    eyeMat,
-    scleraMat,
-    hairMat,
-    capeMat,
-    goldHatMat,
-    bandMat,
-    hornMat,
-    haloMat,
-    hpFillMat,
-    hpBgMat,
-  );
+  assets.materials.push(tunicMat, armorMat, blockMat, headMat, pantsMat, armbandMat, hpFillMat);
 
   // Contact shadow disc
-  const shadowGeo = new THREE.CircleGeometry(isGolem ? 0.56 : 0.42, 14);
-  shadowGeo.rotateX(-Math.PI / 2);
-  assets.geometries.push(shadowGeo);
-  const shadowDisc = new THREE.Mesh(shadowGeo, assets.shadowMaterial);
+  const shadowDisc = new THREE.Mesh(
+    isGolem ? shared.shadowGeoGolem : shared.shadowGeoPlayer,
+    assets.shadowMaterial,
+  );
   shadowDisc.position.y = 0.02;
   group.add(shadowDisc);
 
   // Legs (height 0.68)
-  const legGeo = new THREE.BoxGeometry(0.22, 0.68, 0.24);
-  assets.geometries.push(legGeo);
-  const leftLeg = new THREE.Mesh(legGeo, pantsMat);
+  const leftLeg = new THREE.Mesh(shared.legGeo, pantsMat);
   leftLeg.position.set(-0.12, 0.34, 0);
-  const rightLeg = new THREE.Mesh(legGeo, pantsMat);
+  const rightLeg = new THREE.Mesh(shared.legGeo, pantsMat);
   rightLeg.position.set(0.12, 0.34, 0);
   bodyGroup.add(leftLeg, rightLeg);
 
-  // Torso (height 0.66) + Outfit Trim + Armor chestplate
-  const torsoGeo = new THREE.BoxGeometry(0.5, 0.66, 0.26);
-  const trimGeo = new THREE.BoxGeometry(0.22, 0.22, 0.275);
-  const chestGeo = new THREE.BoxGeometry(0.55, 0.62, 0.31);
-  assets.geometries.push(torsoGeo, trimGeo, chestGeo);
-  const torso = new THREE.Mesh(torsoGeo, tunicMat);
+  // Torso (height 0.66) + Optional Outfit Trim + Armor chestplate
+  const torso = new THREE.Mesh(shared.torsoGeo, tunicMat);
   torso.position.set(0, 1.01, 0);
   torso.castShadow = true;
-  const torsoTrim = new THREE.Mesh(trimGeo, trimMat);
-  torsoTrim.position.set(0, 1.02, 0);
-  const chestArmor = new THREE.Mesh(chestGeo, armorMat);
+  const chestArmor = new THREE.Mesh(shared.chestGeo, armorMat);
   chestArmor.position.set(0, 1.02, 0);
-  bodyGroup.add(torso, torsoTrim, chestArmor);
+  bodyGroup.add(torso, chestArmor);
 
-  // Back Cape Pivot
-  const capePivot = new THREE.Group();
-  capePivot.position.set(0, 1.32, 0.145);
-  const capeGeo = new THREE.BoxGeometry(0.46, 0.84, 0.045);
-  assets.geometries.push(capeGeo);
-  const capeMesh = new THREE.Mesh(capeGeo, capeMat);
-  capeMesh.position.set(0, -0.43, 0.025);
-  capeMesh.castShadow = true;
-  capePivot.add(capeMesh);
-  capePivot.visible = false;
-  bodyGroup.add(capePivot);
+  let torsoTrim: THREE.Mesh | null = null;
+  let trimMat: THREE.MeshStandardMaterial | null = null;
+  let capePivot: THREE.Group | null = null;
+  let capeMat: THREE.MeshStandardMaterial | null = null;
+
+  if (needCustomOverlays) {
+    trimMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55 });
+    capeMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.75 });
+    assets.materials.push(trimMat, capeMat);
+
+    torsoTrim = new THREE.Mesh(shared.trimGeo, trimMat);
+    torsoTrim.position.set(0, 1.02, 0);
+    bodyGroup.add(torsoTrim);
+
+    capePivot = new THREE.Group();
+    capePivot.position.set(0, 1.32, 0.145);
+    const capeMesh = new THREE.Mesh(shared.capeGeo, capeMat);
+    capeMesh.position.set(0, -0.43, 0.025);
+    capeMesh.castShadow = false;
+    capePivot.add(capeMesh);
+    capePivot.visible = false;
+    bodyGroup.add(capePivot);
+  }
 
   // Head Group (faces -Z)
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 1.34, 0);
   bodyGroup.add(headGroup);
 
-  const headGeo = new THREE.BoxGeometry(0.46, 0.46, 0.46);
-  const helmetGeo = new THREE.BoxGeometry(0.5, 0.16, 0.5);
-  const scleraGeo = new THREE.BoxGeometry(0.1, 0.075, 0.03);
-  const eyeGeo = new THREE.BoxGeometry(0.065, 0.072, 0.038);
-  assets.geometries.push(headGeo, helmetGeo, scleraGeo, eyeGeo);
-
-  const head = new THREE.Mesh(headGeo, headMat);
+  const head = new THREE.Mesh(shared.headGeo, headMat);
   head.position.set(0, 0.23, 0);
   head.castShadow = true;
-  const helmetCap = new THREE.Mesh(helmetGeo, armorMat);
+  const helmetCap = new THREE.Mesh(shared.helmetGeo, armorMat);
   helmetCap.position.set(0, 0.41, 0);
+  headGroup.add(head, helmetCap);
 
-  const scleraL = new THREE.Mesh(scleraGeo, scleraMat);
-  scleraL.position.set(-0.115, 0.24, -0.222);
-  const scleraR = new THREE.Mesh(scleraGeo, scleraMat);
-  scleraR.position.set(0.115, 0.24, -0.222);
-  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeL.position.set(-0.1, 0.24, -0.228);
-  const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-  eyeR.position.set(0.1, 0.24, -0.228);
-  headGroup.add(head, helmetCap, scleraL, scleraR, eyeL, eyeR);
+  let eyeMat: THREE.MeshStandardMaterial | null = null;
+  let hairMat: THREE.MeshStandardMaterial | null = null;
+  const faceFeatureMeshes: THREE.Mesh[] = [];
+  const hairGroups: Partial<Record<Exclude<AvatarHairStyleId, 'none'>, THREE.Object3D>> = {};
+  const accessoryGroups: Partial<Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Object3D>> = {};
 
-  // Hairstyles (attached to headGroup)
-  const hairTopGeo = new THREE.BoxGeometry(0.49, 0.1, 0.49);
-  const hairBackGeo = new THREE.BoxGeometry(0.49, 0.34, 0.1);
-  const hairSpikeGeo = new THREE.BoxGeometry(0.12, 0.14, 0.12);
-  const hairFringeGeo = new THREE.BoxGeometry(0.26, 0.08, 0.06);
-  const hairSideLockGeo = new THREE.BoxGeometry(0.08, 0.34, 0.2);
-  const hairLongBackGeo = new THREE.BoxGeometry(0.48, 0.42, 0.09);
-  assets.geometries.push(
-    hairTopGeo,
-    hairBackGeo,
-    hairSpikeGeo,
-    hairFringeGeo,
-    hairSideLockGeo,
-    hairLongBackGeo,
-  );
+  if (needCustomOverlays || isGolem) {
+    eyeMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 });
+    const scleraMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+    assets.materials.push(eyeMat, scleraMat);
 
-  const makeBaseHair = () => {
-    const g = new THREE.Group();
-    const top = new THREE.Mesh(hairTopGeo, hairMat);
-    top.position.set(0, 0.44, 0);
-    const back = new THREE.Mesh(hairBackGeo, hairMat);
-    back.position.set(0, 0.25, 0.21);
-    g.add(top, back);
-    g.visible = false;
-    headGroup.add(g);
-    return g;
-  };
-
-  const classicHair = makeBaseHair();
-  const spikyHair = makeBaseHair();
-  for (const [sx, sy, sz, rx] of [
-    [-0.14, 0.52, -0.06, -0.25],
-    [0.14, 0.52, -0.06, -0.25],
-    [0, 0.54, -0.08, -0.2],
-    [-0.09, 0.51, 0.1, 0.25],
-    [0.09, 0.51, 0.1, 0.25],
-  ]) {
-    const sp = new THREE.Mesh(hairSpikeGeo, hairMat);
-    sp.position.set(sx, sy, sz);
-    sp.rotation.x = rx;
-    spikyHair.add(sp);
+    const scleraPair = new THREE.Mesh(shared.scleraPairGeo, scleraMat);
+    const eyePair = new THREE.Mesh(shared.eyePairGeo, eyeMat);
+    headGroup.add(scleraPair, eyePair);
+    faceFeatureMeshes.push(scleraPair, eyePair);
   }
-  const sweptHair = makeBaseHair();
-  const fringe = new THREE.Mesh(hairFringeGeo, hairMat);
-  fringe.position.set(-0.1, 0.37, -0.23);
-  fringe.rotation.z = 0.22;
-  sweptHair.add(fringe);
 
-  const longHair = makeBaseHair();
-  const longBack = new THREE.Mesh(hairLongBackGeo, hairMat);
-  longBack.position.set(0, 0.02, 0.21);
-  const lockL = new THREE.Mesh(hairSideLockGeo, hairMat);
-  lockL.position.set(-0.24, 0.2, 0.04);
-  const lockR = new THREE.Mesh(hairSideLockGeo, hairMat);
-  lockR.position.set(0.24, 0.2, 0.04);
-  longHair.add(longBack, lockL, lockR);
+  if (needCustomOverlays) {
+    hairMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.85 });
+    const goldHatMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.3,
+      metalness: 0.65,
+    });
+    const bandMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.7 });
+    const hornMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 });
+    const haloMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xfacc15,
+      emissiveIntensity: 0.8,
+      roughness: 0.25,
+    });
+    assets.materials.push(hairMat, goldHatMat, bandMat, hornMat, haloMat);
 
-  const hairGroups: Record<Exclude<AvatarHairStyleId, 'none'>, THREE.Group> = {
-    classic: classicHair,
-    spiky: spikyHair,
-    swept: sweptHair,
-    long: longHair,
-  };
+    for (const style of ['classic', 'spiky', 'swept', 'long'] as const) {
+      const m = new THREE.Mesh(shared.hairGeos[style], hairMat);
+      m.visible = false;
+      headGroup.add(m);
+      hairGroups[style] = m;
+    }
 
-  // Headgear / Accessories (sits cleanly above helmetCap at y >= 0.49 or wraps brow)
-  const crownBandGeo = new THREE.BoxGeometry(0.49, 0.09, 0.49);
-  const crownProngGeo = new THREE.BoxGeometry(0.08, 0.11, 0.08);
-  const headbandGeo = new THREE.BoxGeometry(0.49, 0.075, 0.49);
-  const hornGeo = new THREE.BoxGeometry(0.08, 0.2, 0.08);
-  const haloGeo = new THREE.TorusGeometry(0.22, 0.035, 8, 20);
-  haloGeo.rotateX(Math.PI / 2);
-  assets.geometries.push(crownBandGeo, crownProngGeo, headbandGeo, hornGeo, haloGeo);
-
-  const crownGroup = new THREE.Group();
-  const cBase = new THREE.Mesh(crownBandGeo, goldHatMat);
-  cBase.position.set(0, 0.5, 0);
-  crownGroup.add(cBase);
-  for (const [px, pz] of [
-    [-0.17, -0.17],
-    [0.17, -0.17],
-    [-0.17, 0.17],
-    [0.17, 0.17],
-    [0, -0.18],
-  ]) {
-    const pr = new THREE.Mesh(crownProngGeo, goldHatMat);
-    pr.position.set(px, 0.58, pz);
-    crownGroup.add(pr);
+    const accMats: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Material> = {
+      crown: goldHatMat,
+      headband: bandMat,
+      horns: hornMat,
+      halo: haloMat,
+    };
+    for (const acc of ['crown', 'headband', 'horns', 'halo'] as const) {
+      const m = new THREE.Mesh(shared.accessoryGeos[acc], accMats[acc]);
+      m.visible = false;
+      headGroup.add(m);
+      accessoryGroups[acc] = m;
+    }
   }
-  crownGroup.visible = false;
-  headGroup.add(crownGroup);
 
-  const headbandGroup = new THREE.Group();
-  const hb = new THREE.Mesh(headbandGeo, bandMat);
-  hb.position.set(0, 0.34, 0);
-  headbandGroup.add(hb);
-  headbandGroup.visible = false;
-  headGroup.add(headbandGroup);
+  // Alex 3D shoulder ponytail & bangs drape accent (merged single mesh, created for bots)
+  let alexHairAccent: THREE.Mesh | null = null;
+  if (!isPlayer && !isGolem) {
+    alexHairAccent = new THREE.Mesh(shared.alexHairMergedGeo, shared.alexPonytailMat);
+    alexHairAccent.visible = false;
+    headGroup.add(alexHairAccent);
+  }
 
-  const hornsGroup = new THREE.Group();
-  const hornL = new THREE.Mesh(hornGeo, hornMat);
-  hornL.position.set(-0.22, 0.51, -0.05);
-  hornL.rotation.set(-0.25, 0, 0.38);
-  const hornR = new THREE.Mesh(hornGeo, hornMat);
-  hornR.position.set(0.22, 0.51, -0.05);
-  hornR.rotation.set(-0.25, 0, -0.38);
-  hornsGroup.add(hornL, hornR);
-  hornsGroup.visible = false;
-  headGroup.add(hornsGroup);
-
-  const haloGroup = new THREE.Group();
-  const haloMesh = new THREE.Mesh(haloGeo, haloMat);
-  haloMesh.position.set(0, 0.6, 0);
-  haloGroup.add(haloMesh);
-  haloGroup.visible = false;
-  headGroup.add(haloGroup);
-
-  const accessoryGroups: Record<Exclude<AvatarAccessoryId, 'none'>, THREE.Group> = {
-    crown: crownGroup,
-    headband: headbandGroup,
-    horns: hornsGroup,
-    halo: haloGroup,
-  };
-
-  // Left arm (sleeve + skin hand)
-  const sleeveArmGeo = new THREE.BoxGeometry(0.2, 0.36, 0.22);
-  const handArmGeo = new THREE.BoxGeometry(0.195, 0.26, 0.215);
-  assets.geometries.push(sleeveArmGeo, handArmGeo);
-  const leftArm = new THREE.Mesh(sleeveArmGeo, tunicMat);
+  // Left arm (sleeve + skin hand + optional Bed Wars team armband)
+  const leftArm = new THREE.Mesh(shared.sleeveArmGeo, tunicMat);
   leftArm.position.set(-0.36, 1.15, 0);
-  const leftHand = new THREE.Mesh(handArmGeo, headMat);
+  const leftHand = new THREE.Mesh(shared.handArmGeo, headMat);
   leftHand.position.set(0, -0.31, 0);
-  leftArm.add(leftHand);
+  const teamArmband = new THREE.Mesh(shared.armbandGeo, armbandMat);
+  teamArmband.position.set(0, -0.02, 0);
+  teamArmband.visible = false;
+  leftArm.add(leftHand, teamArmband);
   bodyGroup.add(leftArm);
 
   // Right arm pivot (sleeve + skin hand)
   const rightArm = new THREE.Group();
   rightArm.position.set(0.36, 1.24, 0);
   bodyGroup.add(rightArm);
-  const rArmMesh = new THREE.Mesh(sleeveArmGeo, tunicMat);
+  const rArmMesh = new THREE.Mesh(shared.sleeveArmGeo, tunicMat);
   rArmMesh.position.set(0, -0.11, -0.03);
   rArmMesh.rotation.x = 0.4;
-  const rHandMesh = new THREE.Mesh(handArmGeo, headMat);
+  const rHandMesh = new THREE.Mesh(shared.handArmGeo, headMat);
   rHandMesh.position.set(0, -0.31, 0);
   rArmMesh.add(rHandMesh);
   rightArm.add(rArmMesh);
@@ -1183,15 +1850,14 @@ export function createActorModelRig(
   rightArm.add(weaponTool);
 
   // 3rd-person Held Block / TNT / Sprite Item
-  const blockGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
-  assets.geometries.push(blockGeo);
-  const weaponBlock = new THREE.Mesh(blockGeo, blockMat);
+  const weaponBlock = new THREE.Mesh(shared.blockGeo, blockMat);
   weaponBlock.position.set(0, -0.38, -0.24);
   weaponBlock.visible = false;
   rightArm.add(weaponBlock);
 
-  const weaponTnt = new THREE.Mesh(blockGeo, assets.tntMaterial);
+  const weaponTnt = new THREE.Mesh(assets.tntBlockGeo, assets.tntMaterial);
   weaponTnt.position.set(0, -0.38, -0.24);
+  weaponTnt.scale.setScalar(0.32);
   weaponTnt.visible = false;
   rightArm.add(weaponTnt);
 
@@ -1203,25 +1869,27 @@ export function createActorModelRig(
   rightArm.add(weaponItem);
 
   // Floating HP bar
-  const bgGeo = new THREE.PlaneGeometry(0.95, 0.11);
-  const fillGeo = new THREE.PlaneGeometry(0.89, 0.07);
-  assets.geometries.push(bgGeo, fillGeo);
-  const hpBarBg = new THREE.Mesh(bgGeo, hpBgMat);
+  const hpBarBg = new THREE.Mesh(shared.hpBgGeo, shared.hpBgMat);
   hpBarBg.position.set(0, 2.02 * scaleMult, 0);
-  const hpBarFill = new THREE.Mesh(fillGeo, hpFillMat);
+  const hpBarFill = new THREE.Mesh(shared.hpFillGeo, hpFillMat);
   hpBarFill.position.set(0, 0, 0.01);
   hpBarBg.add(hpBarFill);
-  if (isPlayer) hpBarBg.visible = false; // Hide own bar in 1st/3rd person
+  if (isPlayer) hpBarBg.visible = false;
   group.add(hpBarBg);
 
   return {
     group,
     bodyGroup,
     headGroup,
+    headMesh: head,
+    torsoMesh: torso,
     leftLeg,
     rightLeg,
     leftArm,
+    leftHandMesh: leftHand,
     rightArm,
+    rightArmMesh: rArmMesh,
+    rightHandMesh: rHandMesh,
     weaponSword,
     weaponBow,
     weaponTool,
@@ -1231,72 +1899,370 @@ export function createActorModelRig(
     chestArmor,
     helmetCap,
     torsoTrim,
+    teamArmband,
     capePivot,
+    alexHairAccent,
+    faceFeatureMeshes,
     hairGroups,
     accessoryGroups,
     armorMat,
     blockMat,
     tunicMat,
     trimMat,
+    armbandMat,
     pantsMat,
     headMat,
     eyeMat,
     hairMat,
     capeMat,
+    flashMats: [tunicMat, headMat],
     shadowDisc,
     hpBarBg,
     hpBarFill,
+    nameTagSprite: null,
   };
+}
+
+export function applyMinecraftBotSkin(
+  rig: ActorModelRig,
+  variant: MinecraftBotSkinId,
+  teamColor: string,
+  displayName: string,
+  assets: SharedAssets3D,
+): void {
+  const isAlex = variant === 'alex';
+  const tex = assets.mcTex;
+
+  const mkMat = (map: THREE.Texture) => {
+    const m = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map,
+      roughness: 0.82,
+    });
+    assets.materials.push(m);
+    return m;
+  };
+
+  // Single UV-atlased material each for head and torso (1 draw call per mesh instead of 6!)
+  const headMat = mkMat(isAlex ? assets.alexHeadAtlasTex : assets.steveHeadAtlasTex);
+  const torsoMat = mkMat(isAlex ? assets.alexTorsoAtlasTex : assets.steveTorsoAtlasTex);
+  const sleeveMat = mkMat(isAlex ? tex.alexSleeve : tex.steveSleeve);
+  const skinMat = mkMat(isAlex ? tex.alexSkin : tex.steveSkin);
+  const pantsMat = mkMat(isAlex ? tex.alexPants : tex.stevePants);
+
+  rig.headMesh.geometry = assets.botHeadAtlasGeo;
+  rig.torsoMesh.geometry = assets.botTorsoAtlasGeo;
+  rig.headMesh.material = headMat;
+  rig.torsoMesh.material = torsoMat;
+  rig.leftArm.material = sleeveMat;
+  rig.rightArmMesh.material = sleeveMat;
+  rig.leftHandMesh.material = skinMat;
+  rig.rightHandMesh.material = skinMat;
+  rig.leftLeg.material = pantsMat;
+  rig.rightLeg.material = pantsMat;
+
+  rig.flashMats = [headMat, torsoMat, sleeveMat, skinMat, pantsMat];
+
+  // Hide custom-avatar overlays if present
+  for (const m of rig.faceFeatureMeshes) m.visible = false;
+  for (const g of Object.values(rig.hairGroups)) {
+    if (g) g.visible = false;
+  }
+  for (const g of Object.values(rig.accessoryGroups)) {
+    if (g) g.visible = false;
+  }
+  if (rig.torsoTrim) rig.torsoTrim.visible = false;
+  if (rig.capePivot) rig.capePivot.visible = false;
+
+  // Alex has Minecraft's 3px slim arms + 3D ginger ponytail; Steve has classic 4px arms
+  if (isAlex) {
+    rig.leftArm.scale.x = 0.78;
+    rig.leftArm.position.x = -0.335;
+    rig.rightArmMesh.scale.x = 0.78;
+    rig.rightArm.position.x = 0.335;
+    if (rig.alexHairAccent) rig.alexHairAccent.visible = true;
+  } else {
+    rig.leftArm.scale.x = 1.0;
+    rig.leftArm.position.x = -0.36;
+    rig.rightArmMesh.scale.x = 1.0;
+    rig.rightArm.position.x = 0.36;
+    if (rig.alexHairAccent) rig.alexHairAccent.visible = false;
+  }
+
+  // Team-colored armband + floating nameplate above HP bar for instant Bed Wars team clarity
+  rig.armbandMat.color.setHex(getColorHexCached(teamColor));
+  rig.teamArmband.visible = true;
+
+  if (!rig.nameTagSprite) {
+    rig.nameTagSprite = createTextSprite(displayName.toUpperCase(), teamColor, assets);
+    rig.nameTagSprite.scale.set(1.18, 0.29, 1);
+    rig.nameTagSprite.position.set(0, 0.21, 0);
+    rig.hpBarBg.add(rig.nameTagSprite);
+  }
+  rig.lastEquip = undefined;
+}
+
+interface CachedMcSkinMaterials {
+  head: THREE.MeshStandardMaterial;
+  torso: THREE.MeshStandardMaterial;
+  leftArmUpper: THREE.MeshStandardMaterial;
+  leftArmLower: THREE.MeshStandardMaterial;
+  rightArmUpper: THREE.MeshStandardMaterial;
+  rightArmLower: THREE.MeshStandardMaterial;
+  leftLeg: THREE.MeshStandardMaterial;
+  rightLeg: THREE.MeshStandardMaterial;
+  fpUpperTex: THREE.CanvasTexture;
+  fpLowerTex: THREE.CanvasTexture;
+  allMats: THREE.MeshStandardMaterial[];
+}
+
+const decodedSkinImages = new Map<string, HTMLImageElement>();
+const cachedSkinSetsByAssets = new WeakMap<SharedAssets3D, Map<string, CachedMcSkinMaterials>>();
+
+function loadSkinImage(dataUrl: string, onReady: (img: HTMLImageElement) => void): void {
+  const existing = decodedSkinImages.get(dataUrl);
+  if (existing && existing.complete && existing.naturalWidth > 0) {
+    onReady(existing);
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    decodedSkinImages.set(dataUrl, img);
+    onReady(img);
+  };
+  img.src = dataUrl;
+}
+
+function getOrBuildMcSkinMaterials(
+  skin: MinecraftSkinData,
+  assets: SharedAssets3D,
+  onReady: (mats: CachedMcSkinMaterials) => void,
+): void {
+  const key = `${skin.dataUrl}|${skin.model}`;
+  let map = cachedSkinSetsByAssets.get(assets);
+  if (!map) {
+    map = new Map();
+    cachedSkinSetsByAssets.set(assets, map);
+  }
+  const cached = map.get(key);
+  if (cached) {
+    onReady(cached);
+    return;
+  }
+
+  loadSkinImage(skin.dataUrl, (img) => {
+    const again = map!.get(key);
+    if (again) {
+      onReady(again);
+      return;
+    }
+
+    const layout = getMinecraftSkinUvLayout(skin.model);
+    const allMats: THREE.MeshStandardMaterial[] = [];
+
+    const mkFaceTex = (slice: SkinSliceRect): THREE.CanvasTexture => {
+      const c = sliceToFaceCanvas(img, slice);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      assets.textures.push(tex);
+      return tex;
+    };
+
+    const mkSegmentAtlasMat = (
+      slices: [SkinSliceRect, SkinSliceRect, SkinSliceRect, SkinSliceRect, SkinSliceRect, SkinSliceRect],
+    ): THREE.MeshStandardMaterial => {
+      const faceCanvases = slices.map((s) => sliceToFaceCanvas(img, s)) as [
+        HTMLCanvasElement,
+        HTMLCanvasElement,
+        HTMLCanvasElement,
+        HTMLCanvasElement,
+        HTMLCanvasElement,
+        HTMLCanvasElement,
+      ];
+      const atlasTex = createBoxAtlasTexture(faceCanvases, assets.textures);
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: atlasTex,
+        roughness: 0.82,
+      });
+      assets.materials.push(mat);
+      allMats.push(mat);
+      return mat;
+    };
+
+    const head = mkSegmentAtlasMat(layout.head);
+    const torso = mkSegmentAtlasMat(layout.torso);
+    const leftArmUpper = mkSegmentAtlasMat(layout.leftArmUpper);
+    const leftArmLower = mkSegmentAtlasMat(layout.leftArmLower);
+    const rightArmUpper = mkSegmentAtlasMat(layout.rightArmUpper);
+    const rightArmLower = mkSegmentAtlasMat(layout.rightArmLower);
+    const leftLeg = mkSegmentAtlasMat(layout.leftLeg);
+    const rightLeg = mkSegmentAtlasMat(layout.rightLeg);
+
+    const fpUpperTex = mkFaceTex(layout.rightArmUpper[5]);
+    const fpLowerTex = mkFaceTex(layout.rightArmLower[5]);
+
+    const built: CachedMcSkinMaterials = {
+      head,
+      torso,
+      leftArmUpper,
+      leftArmLower,
+      rightArmUpper,
+      rightArmLower,
+      leftLeg,
+      rightLeg,
+      fpUpperTex,
+      fpLowerTex,
+      allMats,
+    };
+    map!.set(key, built);
+    onReady(built);
+  });
 }
 
 export function applyAvatarToActorRig(
   rig: ActorModelRig,
   avatar: AvatarConfig,
   teamColor: string,
+  assets?: SharedAssets3D,
+  onSkinLoaded?: () => void,
 ): void {
-  rig.headMat.color.set(avatar.skinTone);
-  rig.eyeMat.color.set(avatar.eyeColor);
-  rig.tunicMat.color.set(avatar.primaryColor);
-  rig.pantsMat.color.set(avatar.pantsColor);
-  rig.hairMat.color.set(avatar.hairColor);
+  const shared = assets ? getSharedActorGeos(assets) : null;
+  if (rig.capePivot && rig.capeMat) {
+    const capeHex = getCapeHex(avatar.cape, teamColor);
+    if (capeHex) {
+      rig.capePivot.visible = true;
+      rig.capeMat.color.setHex(getColorHexCached(capeHex));
+    } else {
+      rig.capePivot.visible = false;
+    }
+  }
+
+  const skin = avatar.minecraftSkin;
+  if (skin && assets && shared) {
+    const skinKey = `${skin.dataUrl}|${skin.model}`;
+    rig.group.userData.appliedSkinKey = skinKey;
+
+    for (const m of rig.faceFeatureMeshes) m.visible = false;
+    for (const g of Object.values(rig.hairGroups)) {
+      if (g) g.visible = false;
+    }
+    for (const g of Object.values(rig.accessoryGroups)) {
+      if (g) g.visible = false;
+    }
+    if (rig.torsoTrim) rig.torsoTrim.visible = false;
+    if (rig.alexHairAccent) rig.alexHairAccent.visible = false;
+    rig.teamArmband.visible = false;
+
+    if (skin.model === 'slim') {
+      rig.leftArm.scale.x = 0.78;
+      rig.leftArm.position.x = -0.335;
+      rig.rightArmMesh.scale.x = 0.78;
+      rig.rightArm.position.x = 0.335;
+    } else {
+      rig.leftArm.scale.x = 1.0;
+      rig.leftArm.position.x = -0.36;
+      rig.rightArmMesh.scale.x = 1.0;
+      rig.rightArm.position.x = 0.36;
+    }
+
+    getOrBuildMcSkinMaterials(skin, assets, (mats) => {
+      if (rig.group.userData.appliedSkinKey !== skinKey) return;
+      rig.headMesh.geometry = assets.botHeadAtlasGeo;
+      rig.torsoMesh.geometry = assets.botTorsoAtlasGeo;
+      rig.leftArm.geometry = shared.sleeveArmAtlasGeo;
+      rig.rightArmMesh.geometry = shared.sleeveArmAtlasGeo;
+      rig.leftHandMesh.geometry = shared.handArmAtlasGeo;
+      rig.rightHandMesh.geometry = shared.handArmAtlasGeo;
+      rig.leftLeg.geometry = shared.legAtlasGeo;
+      rig.rightLeg.geometry = shared.legAtlasGeo;
+
+      rig.headMesh.material = mats.head;
+      rig.torsoMesh.material = mats.torso;
+      rig.leftArm.material = mats.leftArmUpper;
+      rig.leftHandMesh.material = mats.leftArmLower;
+      rig.rightArmMesh.material = mats.rightArmUpper;
+      rig.rightHandMesh.material = mats.rightArmLower;
+      rig.leftLeg.material = mats.leftLeg;
+      rig.rightLeg.material = mats.rightLeg;
+      rig.flashMats = mats.allMats;
+      rig.lastEquip = undefined;
+      onSkinLoaded?.();
+    });
+    return;
+  }
+
+  rig.group.userData.appliedSkinKey = '';
+  if (shared) {
+    rig.headMesh.geometry = shared.headGeo;
+    rig.torsoMesh.geometry = shared.torsoGeo;
+    rig.leftArm.geometry = shared.sleeveArmGeo;
+    rig.rightArmMesh.geometry = shared.sleeveArmGeo;
+    rig.leftHandMesh.geometry = shared.handArmGeo;
+    rig.rightHandMesh.geometry = shared.handArmGeo;
+    rig.leftLeg.geometry = shared.legGeo;
+    rig.rightLeg.geometry = shared.legGeo;
+  }
+  rig.headMesh.material = rig.headMat;
+  rig.torsoMesh.material = rig.tunicMat;
+  rig.leftArm.material = rig.tunicMat;
+  rig.rightArmMesh.material = rig.tunicMat;
+  rig.leftHandMesh.material = rig.headMat;
+  rig.rightHandMesh.material = rig.headMat;
+  rig.leftLeg.material = rig.pantsMat;
+  rig.rightLeg.material = rig.pantsMat;
+  rig.flashMats = [rig.tunicMat, rig.headMat];
+
+  rig.leftArm.scale.x = 1.0;
+  rig.leftArm.position.x = -0.36;
+  rig.rightArmMesh.scale.x = 1.0;
+  rig.rightArm.position.x = 0.36;
+  if (rig.alexHairAccent) rig.alexHairAccent.visible = false;
+  rig.teamArmband.visible = false;
+  if (rig.torsoTrim) rig.torsoTrim.visible = true;
+  for (const m of rig.faceFeatureMeshes) m.visible = true;
+
+  rig.headMat.color.setHex(getColorHexCached(avatar.skinTone));
+  if (rig.eyeMat) rig.eyeMat.color.setHex(getColorHexCached(avatar.eyeColor));
+  rig.tunicMat.color.setHex(getColorHexCached(avatar.primaryColor));
+  rig.pantsMat.color.setHex(getColorHexCached(avatar.pantsColor));
+  if (rig.hairMat) rig.hairMat.color.setHex(getColorHexCached(avatar.hairColor));
 
   // Outfit trim color/emissive
-  if (avatar.outfit === 'cyber') {
-    rig.trimMat.color.set('#38bdf8');
-    rig.trimMat.emissive.set('#0284c7');
-    rig.trimMat.emissiveIntensity = 0.7;
-    rig.torsoTrim.scale.set(0.75, 0.75, 1);
-  } else if (avatar.outfit === 'knight') {
-    rig.trimMat.color.set('#cbd5e1');
-    rig.trimMat.emissive.setHex(0x000000);
-    rig.trimMat.emissiveIntensity = 0;
-    rig.torsoTrim.scale.set(1.1, 0.85, 1);
-  } else if (avatar.outfit === 'hoodie') {
-    rig.trimMat.color.set('#f8fafc');
-    rig.trimMat.emissive.setHex(0x000000);
-    rig.trimMat.emissiveIntensity = 0;
-    rig.torsoTrim.scale.set(0.85, 0.45, 1);
-  } else {
-    rig.trimMat.color.set('#facc15');
-    rig.trimMat.emissive.setHex(0x000000);
-    rig.trimMat.emissiveIntensity = 0;
-    rig.torsoTrim.scale.set(0.45, 0.45, 1);
+  if (rig.torsoTrim && rig.trimMat) {
+    if (avatar.outfit === 'cyber') {
+      rig.trimMat.color.setHex(0x38bdf8);
+      rig.trimMat.emissive.setHex(0x0284c7);
+      rig.trimMat.emissiveIntensity = 0.7;
+      rig.torsoTrim.scale.set(0.75, 0.75, 1);
+    } else if (avatar.outfit === 'knight') {
+      rig.trimMat.color.setHex(0xcbd5e1);
+      rig.trimMat.emissive.setHex(0x000000);
+      rig.trimMat.emissiveIntensity = 0;
+      rig.torsoTrim.scale.set(1.1, 0.85, 1);
+    } else if (avatar.outfit === 'hoodie') {
+      rig.trimMat.color.setHex(0xf8fafc);
+      rig.trimMat.emissive.setHex(0x000000);
+      rig.trimMat.emissiveIntensity = 0;
+      rig.torsoTrim.scale.set(0.85, 0.45, 1);
+    } else {
+      rig.trimMat.color.setHex(0xfacc15);
+      rig.trimMat.emissive.setHex(0x000000);
+      rig.trimMat.emissiveIntensity = 0;
+      rig.torsoTrim.scale.set(0.45, 0.45, 1);
+    }
   }
 
   for (const [key, g] of Object.entries(rig.hairGroups)) {
-    g.visible = avatar.hairStyle === key;
+    if (g) g.visible = avatar.hairStyle === key;
   }
   for (const [key, g] of Object.entries(rig.accessoryGroups)) {
-    g.visible = avatar.accessory === key;
+    if (g) g.visible = avatar.accessory === key;
   }
-
-  const capeHex = getCapeHex(avatar.cape, teamColor);
-  if (capeHex) {
-    rig.capePivot.visible = true;
-    rig.capeMat.color.set(capeHex);
-  } else {
-    rig.capePivot.visible = false;
-  }
+  rig.lastEquip = undefined;
 }
 
 export function syncActorEquipmentVisuals(
@@ -1313,6 +2279,49 @@ export function syncActorEquipmentVisuals(
   assets: SharedAssets3D,
   hasSharpness = false,
 ): void {
+  const c = rig.lastEquip;
+  if (
+    c &&
+    c.isInvis === isInvis &&
+    c.isFlashing === isFlashing &&
+    c.armorTier === armorTier &&
+    c.swordTier === swordTier &&
+    c.pickTier === pickTier &&
+    c.axeTier === axeTier &&
+    c.heldKind === heldKind &&
+    c.hasSharpness === hasSharpness &&
+    c.isGolem === isGolem &&
+    c.teamColor === teamColor
+  ) {
+    return;
+  }
+
+  if (!c) {
+    rig.lastEquip = {
+      isInvis,
+      isFlashing,
+      armorTier,
+      swordTier,
+      pickTier,
+      axeTier,
+      heldKind,
+      hasSharpness,
+      isGolem,
+      teamColor,
+    };
+  } else {
+    c.isInvis = isInvis;
+    c.isFlashing = isFlashing;
+    c.armorTier = armorTier;
+    c.swordTier = swordTier;
+    c.pickTier = pickTier;
+    c.axeTier = axeTier;
+    c.heldKind = heldKind;
+    c.hasSharpness = hasSharpness;
+    c.isGolem = isGolem;
+    c.teamColor = teamColor;
+  }
+
   if (isInvis) {
     rig.bodyGroup.visible = false;
     rig.hpBarBg.visible = false;
@@ -1321,19 +2330,19 @@ export function syncActorEquipmentVisuals(
   rig.bodyGroup.visible = true;
 
   if (isFlashing) {
-    rig.tunicMat.emissive.setHex(0xffffff);
-    rig.tunicMat.emissiveIntensity = 0.85;
-    rig.headMat.emissive.setHex(0xffffff);
-    rig.headMat.emissiveIntensity = 0.85;
+    for (const m of rig.flashMats) {
+      m.emissive.setHex(0xffffff);
+      m.emissiveIntensity = 0.85;
+    }
   } else {
-    rig.tunicMat.emissive.setHex(0x000000);
-    rig.tunicMat.emissiveIntensity = 0;
-    rig.headMat.emissive.setHex(0x000000);
-    rig.headMat.emissiveIntensity = 0;
+    for (const m of rig.flashMats) {
+      m.emissive.setHex(0x000000);
+      m.emissiveIntensity = 0;
+    }
   }
 
-  const armorHex =
-    armorTier === 'leather' ? new THREE.Color(teamColor).getHex() : ARMOR_TIER_HEX[armorTier];
+  const teamHex = getColorHexCached(teamColor);
+  const armorHex = armorTier === 'leather' ? teamHex : ARMOR_TIER_HEX[armorTier];
   rig.armorMat.color.setHex(armorHex);
   rig.chestArmor.visible = armorTier !== 'leather' || isGolem;
   rig.helmetCap.visible = armorTier !== 'leather' || isGolem;
@@ -1370,11 +2379,7 @@ export function syncActorEquipmentVisuals(
     rig.weaponBlock.visible = true;
     const isWool = heldKind === 'block_wool';
     rig.blockMat.color.setHex(
-      isWool
-        ? new THREE.Color(teamColor).getHex()
-        : heldKind === 'block_clay'
-          ? 0xfca5a5
-          : 0xffffff,
+      isWool ? teamHex : heldKind === 'block_clay' ? 0xfca5a5 : 0xffffff,
     );
     rig.blockMat.map =
       heldKind === 'block_wood'
@@ -1397,35 +2402,49 @@ export function syncActorEquipmentVisuals(
     cat === 'bridge_egg' ||
     cat === 'golem_egg' ||
     cat === 'ladder' ||
-    cat === 'arrow'
+    cat === 'arrow' ||
+    cat === 'ore_ingot' ||
+    cat === 'ore_gem'
   ) {
     rig.weaponItem.visible = true;
     rig.weaponItem.geometry =
-      cat === 'fireball'
-        ? assets.itemGeos.fireball
-        : cat === 'golden_apple'
-          ? assets.itemGeos.goldenApple
-          : cat === 'potion'
-            ? heldKind === 'potion_jump'
-              ? assets.itemGeos.potionJump
-              : heldKind === 'potion_invis'
-                ? assets.itemGeos.potionInvis
-                : assets.itemGeos.potionSpeed
-            : cat === 'magic_milk'
-              ? assets.itemGeos.magicMilk
-              : cat === 'ender_pearl'
-                ? assets.itemGeos.enderPearl
-                : cat === 'bridge_egg'
-                  ? assets.itemGeos.bridgeEgg
-                  : cat === 'golem_egg'
-                    ? assets.itemGeos.golemEgg
-                    : cat === 'ladder'
-                      ? assets.itemGeos.ladder
-                      : assets.itemGeos.arrow;
+      cat === 'ore_ingot'
+        ? heldKind === 'ore_gold'
+          ? assets.itemGeos.goldIngot
+          : assets.itemGeos.ironIngot
+        : cat === 'ore_gem'
+          ? heldKind === 'ore_emerald'
+            ? assets.itemGeos.emeraldGem
+            : assets.itemGeos.diamondGem
+          : cat === 'fireball'
+            ? assets.itemGeos.fireball
+            : cat === 'golden_apple'
+              ? assets.itemGeos.goldenApple
+              : cat === 'potion'
+                ? heldKind === 'potion_jump'
+                  ? assets.itemGeos.potionJump
+                  : heldKind === 'potion_invis'
+                    ? assets.itemGeos.potionInvis
+                    : assets.itemGeos.potionSpeed
+                : cat === 'magic_milk'
+                  ? assets.itemGeos.magicMilk
+                  : cat === 'ender_pearl'
+                    ? assets.itemGeos.enderPearl
+                    : cat === 'bridge_egg'
+                      ? assets.itemGeos.bridgeEgg
+                      : cat === 'golem_egg'
+                        ? assets.itemGeos.golemEgg
+                        : cat === 'ladder'
+                          ? assets.itemGeos.ladder
+                          : assets.itemGeos.arrow;
     rig.weaponItem.material =
       cat === 'fireball' || cat === 'potion' || cat === 'ender_pearl'
         ? assets.voxelItemGlowMat
-        : assets.voxelItemMat;
+        : cat === 'ore_gem'
+          ? assets.voxelItemGemMat
+          : cat === 'ore_ingot'
+            ? assets.voxelItemMetalMat
+            : assets.voxelItemMat;
   } else {
     // Sword or Knockback Stick (or default empty/sword silhouette)
     rig.weaponSword.visible = true;
@@ -1509,7 +2528,7 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
   swordGroup.rotation.set(-0.46, -0.92, 0.18);
   swordGroup.scale.setScalar(0.84);
   const swordMesh = new THREE.Mesh(assets.itemGeos.swords.stone, assets.voxelItemMat);
-  swordMesh.rotation.z = Math.PI / 4; // Point diagonal sprite straight up +Y from grip
+  swordMesh.rotation.z = Math.PI / 4;
   swordGroup.add(swordMesh);
   itemPivot.add(swordGroup);
 
@@ -1530,7 +2549,6 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
   bowGroup.rotation.set(0.05, -Math.PI / 2 + 0.14, 0.06);
   const bowFrameMesh = new THREE.Mesh(assets.itemGeos.bowFrame, assets.voxelItemMat);
   const bowArrowMesh = new THREE.Mesh(assets.itemGeos.arrow, assets.voxelItemMat);
-  // Point arrow toward -X (which maps to -Z forward in camera view after bowGroup rotY)
   bowArrowMesh.rotation.z = Math.PI * 0.75;
   bowArrowMesh.position.set(0.04, 0, 0.01);
 
@@ -1547,7 +2565,7 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
   bowGroup.visible = false;
   itemPivot.add(bowGroup);
 
-  // 4. Held Block Cube & TNT Cube
+  // 4. Held Block Cube & TNT Cube (single-material UV-atlased TNT)
   const blockGeo = new THREE.BoxGeometry(0.28, 0.28, 0.28);
   assets.geometries.push(blockGeo);
   const blockMesh = new THREE.Mesh(blockGeo, blockMat);
@@ -1556,13 +2574,14 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
   blockMesh.visible = false;
   itemPivot.add(blockMesh);
 
-  const tntMesh = new THREE.Mesh(blockGeo, assets.tntMaterial);
+  const tntMesh = new THREE.Mesh(assets.tntBlockGeo, assets.tntMaterial);
   tntMesh.position.set(-0.03, 0.02, -0.06);
   tntMesh.rotation.set(0.22, 0.72, 0.12);
+  tntMesh.scale.setScalar(0.28);
   tntMesh.visible = false;
   itemPivot.add(tntMesh);
 
-  // 5. Held 16x16 Voxel Consumables & Throwables (Fireball, Apple, Potion, Milk, Pearl, Eggs, Ladder, Arrow)
+  // 5. Held 16x16 Voxel Consumables & Throwables
   const spriteItemMesh = new THREE.Mesh(assets.itemGeos.goldenApple, assets.voxelItemMat);
   spriteItemMesh.position.set(-0.03, 0.04, -0.06);
   spriteItemMesh.rotation.set(0.08, -0.58, 0.06);
@@ -1592,24 +2611,45 @@ export function createFirstPersonViewModel(assets: SharedAssets3D): FirstPersonV
   };
 }
 
-export function applyAvatarToViewModel(vm: FirstPersonViewModel, avatar: AvatarConfig): void {
-  vm.skinMat.color.set(avatar.skinTone);
-  vm.sleeveMat.color.set(avatar.primaryColor);
+export function applyAvatarToViewModel(
+  vm: FirstPersonViewModel,
+  avatar: AvatarConfig,
+  assets?: SharedAssets3D,
+  onSkinLoaded?: () => void,
+): void {
+  const skin = avatar.minecraftSkin;
+  if (skin && assets) {
+    const skinKey = `${skin.dataUrl}|${skin.model}`;
+    vm.root.userData.appliedSkinKey = skinKey;
+    const armScale = skin.model === 'slim' ? 0.78 : 1.0;
+    vm.armMesh.scale.set(armScale, 1, armScale);
+    getOrBuildMcSkinMaterials(skin, assets, (mats) => {
+      if (vm.root.userData.appliedSkinKey !== skinKey) return;
+      vm.skinMat.color.setHex(0xffffff);
+      vm.skinMat.map = mats.fpLowerTex;
+      vm.skinMat.needsUpdate = true;
+      vm.sleeveMat.color.setHex(0xffffff);
+      vm.sleeveMat.map = mats.fpUpperTex;
+      vm.sleeveMat.needsUpdate = true;
+      onSkinLoaded?.();
+    });
+    return;
+  }
+
+  vm.root.userData.appliedSkinKey = '';
+  vm.armMesh.scale.set(1, 1, 1);
+  vm.skinMat.map = null;
+  vm.skinMat.color.setHex(getColorHexCached(avatar.skinTone));
+  vm.skinMat.needsUpdate = true;
+  vm.sleeveMat.map = null;
+  vm.sleeveMat.color.setHex(getColorHexCached(avatar.primaryColor));
+  vm.sleeveMat.needsUpdate = true;
 }
 
 export function createCloudCluster(assets: SharedAssets3D): THREE.Group {
   const group = new THREE.Group();
-  for (const [x, y, z, w, h, d] of [
-    [0, 0, 0, 4.5, 0.9, 3.2],
-    [-2.0, -0.1, 0.6, 2.8, 0.8, 2.2],
-    [2.1, 0, -0.4, 3.0, 0.85, 2.4],
-  ]) {
-    const geo = new THREE.BoxGeometry(w, h, d);
-    assets.geometries.push(geo);
-    const mesh = new THREE.Mesh(geo, assets.cloudMat);
-    mesh.position.set(x, y, z);
-    group.add(mesh);
-  }
+  const mesh = new THREE.Mesh(assets.cloudGeo, assets.cloudMat);
+  group.add(mesh);
   return group;
 }
 

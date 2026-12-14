@@ -3,14 +3,99 @@ import type {
   Actor,
   ArmorTier,
   BlockKind,
+  CameraMode,
+  HotbarSlot,
   ItemSlotKind,
   KitConfig,
+  LobbyStationSpec,
+  ResourceType,
   SwordTier,
   TeamId,
   TeamState,
   ToolTier,
   VoxelBlock,
 } from './types';
+
+export const ORE_SLOT_META: Record<ResourceType, { kind: ItemSlotKind; label: string }> = {
+  iron: { kind: 'ore_iron', label: 'Iron Ingot' },
+  gold: { kind: 'ore_gold', label: 'Gold Ingot' },
+  diamond: { kind: 'ore_diamond', label: 'Diamond' },
+  emerald: { kind: 'ore_emerald', label: 'Emerald' },
+};
+
+export function isOreSlotKind(kind: ItemSlotKind | undefined): boolean {
+  return (
+    kind === 'ore_iron' ||
+    kind === 'ore_gold' ||
+    kind === 'ore_diamond' ||
+    kind === 'ore_emerald'
+  );
+}
+
+/**
+ * Synchronizes collected wallet ores (Iron, Gold, Diamond, Emerald) into the actor's
+ * 9-slot Minecraft hotbar so ores are always visible, equippable in-hand, and updated on buy/death.
+ */
+export function syncOreHotbarSlots(actor: Actor): void {
+  const resources: ResourceType[] = ['iron', 'gold', 'diamond', 'emerald'];
+  for (const res of resources) {
+    const meta = ORE_SLOT_META[res];
+    const count = Math.max(0, Math.floor(actor.wallet[res] || 0));
+    const matchIndices: number[] = [];
+    for (let i = 0; i < actor.hotbar.length; i++) {
+      if (actor.hotbar[i]?.kind === meta.kind) {
+        matchIndices.push(i);
+      }
+    }
+
+    if (count <= 0) {
+      for (const idx of matchIndices) {
+        actor.hotbar[idx] = null;
+      }
+      continue;
+    }
+
+    if (matchIndices.length > 0) {
+      const keepIdx = matchIndices[0];
+      actor.hotbar[keepIdx] = {
+        kind: meta.kind,
+        label: meta.label,
+        count,
+      };
+      for (let j = 1; j < matchIndices.length; j++) {
+        actor.hotbar[matchIndices[j]] = null;
+      }
+    } else {
+      // Fill from rightmost open hotbar slot (9 -> 1) so combat/block slots on left stay clean
+      for (let i = actor.hotbar.length - 1; i >= 0; i--) {
+        if (actor.hotbar[i] === null) {
+          actor.hotbar[i] = {
+            kind: meta.kind,
+            label: meta.label,
+            count,
+          };
+          break;
+        }
+      }
+    }
+  }
+}
+
+export function swapHotbarSlots(actor: Actor, fromIdx: number, toIdx: number): boolean {
+  if (
+    fromIdx < 0 ||
+    fromIdx >= actor.hotbar.length ||
+    toIdx < 0 ||
+    toIdx >= actor.hotbar.length ||
+    fromIdx === toIdx
+  ) {
+    return false;
+  }
+  const tmp = actor.hotbar[fromIdx];
+  actor.hotbar[fromIdx] = actor.hotbar[toIdx];
+  actor.hotbar[toIdx] = tmp;
+  return true;
+}
 
 export const BLOCK_MAX_HP: Record<BlockKind, number> = {
   bedrock: 9999,
@@ -22,6 +107,20 @@ export const BLOCK_MAX_HP: Record<BlockKind, number> = {
   lantern: 9999,
   diamond_block: 9999,
   emerald_block: 9999,
+  diamond_ore: 9999,
+  emerald_ore: 9999,
+  iron_ore: 9999,
+  gold_ore: 9999,
+  forge_block: 9999,
+  snow_block: 9999,
+  packed_ice: 9999,
+  ice_bricks: 9999,
+  sandstone: 9999,
+  red_sandstone: 9999,
+  gold_block: 9999,
+  purpur_block: 9999,
+  nether_bricks: 9999,
+  magma_block: 9999,
   wool: 24,
   ladder: 14,
   clay: 42,
@@ -45,6 +144,8 @@ export const ARMOR_REDUCTION: Record<ArmorTier, number> = {
   diamond: 0.48,
 };
 
+export const MATCH_DURATION_SECONDS = 300;
+
 export interface ProgressionInfo {
   nextEventName: string;
   nextEventIn: number;
@@ -55,60 +156,60 @@ export interface ProgressionInfo {
 }
 
 export function getMatchProgression(matchTime: number): ProgressionInfo {
-  if (matchTime < 90) {
+  if (matchTime < 45) {
     return {
       nextEventName: 'Diamond II',
-      nextEventIn: Math.ceil(90 - matchTime),
+      nextEventIn: Math.ceil(45 - matchTime),
       diamondTier: 1,
       emeraldTier: 1,
       bedsGone: false,
       suddenDeath: false,
     };
   }
-  if (matchTime < 180) {
+  if (matchTime < 90) {
     return {
       nextEventName: 'Emerald II',
-      nextEventIn: Math.ceil(180 - matchTime),
+      nextEventIn: Math.ceil(90 - matchTime),
       diamondTier: 2,
       emeraldTier: 1,
       bedsGone: false,
       suddenDeath: false,
     };
   }
-  if (matchTime < 270) {
+  if (matchTime < 135) {
     return {
       nextEventName: 'Diamond III',
-      nextEventIn: Math.ceil(270 - matchTime),
+      nextEventIn: Math.ceil(135 - matchTime),
       diamondTier: 2,
       emeraldTier: 2,
       bedsGone: false,
       suddenDeath: false,
     };
   }
-  if (matchTime < 360) {
+  if (matchTime < 180) {
     return {
       nextEventName: 'Emerald III',
-      nextEventIn: Math.ceil(360 - matchTime),
+      nextEventIn: Math.ceil(180 - matchTime),
       diamondTier: 3,
       emeraldTier: 2,
       bedsGone: false,
       suddenDeath: false,
     };
   }
-  if (matchTime < 480) {
+  if (matchTime < 225) {
     return {
       nextEventName: 'Bed Destruction',
-      nextEventIn: Math.ceil(480 - matchTime),
+      nextEventIn: Math.ceil(225 - matchTime),
       diamondTier: 3,
       emeraldTier: 3,
       bedsGone: false,
       suddenDeath: false,
     };
   }
-  if (matchTime < 600) {
+  if (matchTime < 255) {
     return {
       nextEventName: 'Sudden Death',
-      nextEventIn: Math.ceil(600 - matchTime),
+      nextEventIn: Math.ceil(255 - matchTime),
       diamondTier: 3,
       emeraldTier: 3,
       bedsGone: true,
@@ -116,8 +217,8 @@ export function getMatchProgression(matchTime: number): ProgressionInfo {
     };
   }
   return {
-    nextEventName: 'Game End',
-    nextEventIn: Math.max(0, Math.ceil(780 - matchTime)),
+    nextEventName: 'Match End',
+    nextEventIn: Math.max(0, Math.ceil(MATCH_DURATION_SECONDS - matchTime)),
     diamondTier: 3,
     emeraldTier: 3,
     bedsGone: true,
@@ -132,11 +233,13 @@ export function createActorFromKit(
   isPlayer: boolean,
   kit: KitConfig,
   spawnTile: { x: number; y: number; z: number },
+  mapCenterX = 22.5,
+  mapCenterZ = 22.5,
 ): Actor {
   const maxHp = kit.passive === 'ember_ward' ? 110 : 100;
-  // Face toward center of map (22.5, 22.5) where yaw=0 looks along -Z
-  const dx = 22.5 - (spawnTile.x + 0.5);
-  const dz = 22.5 - (spawnTile.z + 0.5);
+  // Face toward center of map where yaw=0 looks along -Z
+  const dx = mapCenterX - (spawnTile.x + 0.5);
+  const dz = mapCenterZ - (spawnTile.z + 0.5);
   const yawToMid = Math.atan2(-dx, -dz);
 
   const actor: Actor = {
@@ -383,6 +486,16 @@ export function blockKindFromSlot(kind: ItemSlotKind): BlockKind | null {
       return 'obsidian';
     case 'block_ladder':
       return 'ladder';
+    case 'block_stone_bricks':
+      return 'stone_bricks';
+    case 'block_oak_log':
+      return 'oak_log';
+    case 'block_quartz':
+      return 'quartz';
+    case 'block_gold':
+      return 'gold_block';
+    case 'block_lantern':
+      return 'lantern';
     default:
       return null;
   }
@@ -416,14 +529,17 @@ export function canPlaceVoxelAt(
   x: number,
   y: number,
   z: number,
+  mapWidth = MAP_WIDTH,
+  mapDepth = MAP_DEPTH,
 ): boolean {
-  if (!inBounds(x, y, z)) return false;
+  if (!inBounds(x, y, z, mapWidth, mapDepth)) return false;
   if (y < 2) return false;
   if (voxels.has(voxelKey(x, y, z))) return false;
 
   // Prevent sealing team spawn/forge/NPC tiles inside solid walls (y == BASE_Y or BASE_Y + 1)
   if (y === BASE_Y || y === BASE_Y + 1) {
     for (const t of Object.values(teams)) {
+      if (t.eliminated && !t.bedAlive) continue;
       if (
         (t.spawnTile.x === x && t.spawnTile.z === z) ||
         (t.forgeTile.x === x && t.forgeTile.z === z) ||
@@ -446,8 +562,10 @@ export function placeVoxelAt(
   z: number,
   kind: BlockKind,
   owner: TeamId,
+  mapWidth = MAP_WIDTH,
+  mapDepth = MAP_DEPTH,
 ): boolean {
-  if (!canPlaceVoxelAt(voxels, teams, x, y, z)) return false;
+  if (!canPlaceVoxelAt(voxels, teams, x, y, z, mapWidth, mapDepth)) return false;
   voxels.set(voxelKey(x, y, z), {
     kind,
     hp: BLOCK_MAX_HP[kind],
@@ -527,6 +645,7 @@ export function handleActorDeath(
   victim: Actor,
   teams: Record<TeamId, TeamState>,
   killer?: Actor,
+  allActors?: Actor[],
 ): { finalKill: boolean } {
   victim.alive = false;
   victim.hp = 0;
@@ -538,36 +657,70 @@ export function handleActorDeath(
   victim.magicMilkTimer = 0;
   victim.regenTimer = 0;
   victim.outOfCombatTimer = 4.0;
+  victim.blocking = false;
+  victim.bowDrawProgress = 0;
+  victim.bowReleaseTimer = 0;
 
   const team = teams[victim.team];
   const finalKill = !team.bedAlive;
 
   if (finalKill) {
-    team.eliminated = true;
     victim.respawnTimer = 0;
+    const hasRemainingTeammate = allActors
+      ? allActors.some(
+          (a) =>
+            a.id !== victim.id &&
+            a.team === victim.team &&
+            a.policy !== 'golem' &&
+            (a.alive || a.respawnTimer > 0),
+        )
+      : false;
+    if (!hasRemainingTeammate) {
+      team.eliminated = true;
+    }
   } else {
     victim.respawnTimer = 5.0; // Authentic Hypixel 5s respawn countdown
-    // Hypixel death rules: Sword resets to starter tier (wood, or stone for Warrior starter)
+    // Hypixel death rules: Lose blocks, bought swords, bows & consumables; keep permanent armor,
+    // permanent shears, and 1-tier downgraded tools.
     const starterSword: SwordTier = victim.kit.starter === 'iron_blade' ? 'stone' : 'wood';
     victim.swordTier = starterSword;
-    const swordSlot = victim.hotbar.find((s) => s && s.kind === 'sword');
-    if (swordSlot) {
-      swordSlot.tier = starterSword;
-      swordSlot.label = starterSword === 'stone' ? 'Stone Sword' : 'Wood Sword';
-    }
-    // Tools downgrade 1 tier (never below wood)
+    victim.bowPower = 0;
     victim.pickTier = downgradeToolTier(victim.pickTier);
-    const pickSlot = victim.hotbar.find((s) => s && s.kind === 'pickaxe');
-    if (pickSlot && victim.pickTier !== 'none') {
-      pickSlot.tier = victim.pickTier;
-      pickSlot.label = `${victim.pickTier.charAt(0).toUpperCase() + victim.pickTier.slice(1)} Pickaxe`;
-    }
     victim.axeTier = downgradeToolTier(victim.axeTier);
-    const axeSlot = victim.hotbar.find((s) => s && s.kind === 'axe');
-    if (axeSlot && victim.axeTier !== 'none') {
-      axeSlot.tier = victim.axeTier;
-      axeSlot.label = `${victim.axeTier.charAt(0).toUpperCase() + victim.axeTier.slice(1)} Axe`;
+
+    const rebuiltHotbar: (HotbarSlot | null)[] = Array(9).fill(null);
+    let slotIdx = 0;
+    rebuiltHotbar[slotIdx++] = {
+      kind: 'sword',
+      label: starterSword === 'stone' ? 'Stone Sword' : 'Wood Sword',
+      count: 1,
+      tier: starterSword,
+    };
+    if (victim.pickTier !== 'none') {
+      rebuiltHotbar[slotIdx++] = {
+        kind: 'pickaxe',
+        label: `${victim.pickTier.charAt(0).toUpperCase() + victim.pickTier.slice(1)} Pickaxe`,
+        count: 1,
+        tier: victim.pickTier,
+      };
     }
+    if (victim.axeTier !== 'none') {
+      rebuiltHotbar[slotIdx++] = {
+        kind: 'axe',
+        label: `${victim.axeTier.charAt(0).toUpperCase() + victim.axeTier.slice(1)} Axe`,
+        count: 1,
+        tier: victim.axeTier,
+      };
+    }
+    if (victim.hasShears) {
+      rebuiltHotbar[slotIdx++] = {
+        kind: 'shears',
+        label: 'Shears',
+        count: 1,
+      };
+    }
+    victim.hotbar = rebuiltHotbar;
+    victim.selectedSlot = 0;
   }
 
   // Transfer victim's resource inventory to killer (Hypixel rule!)
@@ -586,8 +739,10 @@ export function handleActorDeath(
     if (killer.kit.passive === 'vampiric_strikes') {
       killer.hp = Math.min(killer.maxHp, killer.hp + 20);
     }
+    syncOreHotbarSlots(killer);
   }
   victim.wallet = { iron: 0, gold: 0, diamond: 0, emerald: 0 };
+  syncOreHotbarSlots(victim);
 
   return { finalKill };
 }
@@ -606,6 +761,44 @@ export function checkVictoryCondition(
     return 'victory';
   }
   return null;
+}
+
+export function resolveTimeoutWinner(
+  teams: Record<TeamId, TeamState>,
+  actors: ReadonlyArray<Pick<Actor, 'team' | 'alive' | 'hp' | 'shieldHp' | 'policy'>>,
+  activeTeams: ReadonlyArray<TeamId>,
+  preferredTieTeamId?: TeamId,
+): TeamId | null {
+  const aliveTeams = activeTeams.filter((id) => teams[id] && !teams[id].eliminated);
+  if (aliveTeams.length === 0) return null;
+  if (aliveTeams.length === 1) return aliveTeams[0];
+
+  const scored = aliveTeams.map((id) => {
+    const team = teams[id];
+    const teamActors = actors.filter(
+      (a) => a.team === id && a.alive && a.policy !== 'golem',
+    );
+    const totalHp = teamActors.reduce(
+      (sum, a) => sum + Math.max(0, a.hp) + Math.max(0, a.shieldHp),
+      0,
+    );
+    return {
+      id,
+      bedScore: team.bedAlive ? 1 : 0,
+      aliveCount: teamActors.length,
+      totalHp,
+      prefer: id === preferredTieTeamId ? 1 : 0,
+    };
+  });
+
+  scored.sort(
+    (a, b) =>
+      b.bedScore - a.bedScore ||
+      b.aliveCount - a.aliveCount ||
+      b.totalHp - a.totalHp ||
+      b.prefer - a.prefer,
+  );
+  return scored[0].id;
 }
 
 export function hasSupportBelowActor(
@@ -634,12 +827,438 @@ export function isPointOverWalkableGround(
   voxels: Map<string, VoxelBlock>,
   x: number,
   z: number,
+  mapWidth = MAP_WIDTH,
+  mapDepth = MAP_DEPTH,
 ): boolean {
   const gx = Math.floor(x);
   const gz = Math.floor(z);
-  if (gx < 0 || gx >= MAP_WIDTH || gz < 0 || gz >= MAP_DEPTH) return false;
+  if (gx < 0 || gx >= mapWidth || gz < 0 || gz >= mapDepth) return false;
   for (let y = BASE_Y - 1; y < 18; y++) {
     if (voxels.has(voxelKey(gx, y, gz))) return true;
   }
   return false;
 }
+
+const TEAM_SPAWN_LOCAL_OFFSETS: ReadonlyArray<{ fwd: number; lat: number }> = [
+  { fwd: 0, lat: 0 },
+  { fwd: -0.75, lat: -1.15 },
+  { fwd: -0.75, lat: 1.15 },
+  { fwd: -1.45, lat: 0 },
+];
+
+export function getTeamSpawnOffset(
+  slotIdx: number,
+  spawnTile: { x: number; z: number },
+  mapCenterX: number,
+  mapCenterZ: number,
+): { dx: number; dz: number } {
+  const local = TEAM_SPAWN_LOCAL_OFFSETS[Math.max(0, slotIdx) % TEAM_SPAWN_LOCAL_OFFSETS.length];
+  if (local.fwd === 0 && local.lat === 0) return { dx: 0, dz: 0 };
+  const toMidX = mapCenterX - (spawnTile.x + 0.5);
+  const toMidZ = mapCenterZ - (spawnTile.z + 0.5);
+  const len = Math.hypot(toMidX, toMidZ) || 1;
+  const fx = toMidX / len;
+  const fz = toMidZ / len;
+  const rx = -fz;
+  const rz = fx;
+  return {
+    dx: fx * local.fwd + rx * local.lat,
+    dz: fz * local.fwd + rz * local.lat,
+  };
+}
+
+export interface BlockPlacementCandidate {
+  x: number;
+  y: number;
+  z: number;
+  liftPlayerY?: number;
+}
+
+export function findBlockPlacementTarget(
+  voxels: Map<string, VoxelBlock>,
+  teams: Record<TeamId, TeamState>,
+  actor: Pick<Actor, 'x' | 'y' | 'z' | 'vy' | 'height'>,
+  aimDir: { dx: number; dy: number; dz: number },
+  rayHit: { vx: number; vy: number; vz: number; nx: number; ny: number; nz: number } | null,
+  mapWidth = MAP_WIDTH,
+  mapDepth = MAP_DEPTH,
+): BlockPlacementCandidate | null {
+  if (rayHit) {
+    const px = rayHit.vx + rayHit.nx;
+    const py = rayHit.vy + rayHit.ny;
+    const pz = rayHit.vz + rayHit.nz;
+    const horizOverlap =
+      Math.abs(actor.x - (px + 0.5)) < 0.78 && Math.abs(actor.z - (pz + 0.5)) < 0.78;
+    const overlapsBody =
+      horizOverlap && actor.y < py + 0.92 && actor.y + actor.height > py + 0.05;
+
+    // Jump-pillar assist: allow placing directly below feet while ascending/hovering above top face
+    if (
+      overlapsBody &&
+      rayHit.ny === 1 &&
+      actor.vy > -1.2 &&
+      actor.y >= py + 0.58 &&
+      canPlaceVoxelAt(voxels, teams, px, py, pz, mapWidth, mapDepth)
+    ) {
+      return { x: px, y: py, z: pz, liftPlayerY: Math.max(actor.y, py + 1.01) };
+    }
+
+    if (!overlapsBody && canPlaceVoxelAt(voxels, teams, px, py, pz, mapWidth, mapDepth)) {
+      return { x: px, y: py, z: pz };
+    }
+  }
+
+  // Bridge-edge spam-build assist: when aiming horizontally or downward near a ledge,
+  // snap onto the adjacent air cell in front of the player at foot-support level.
+  if (aimDir.dy > 0.35) return null;
+  const hLen = Math.hypot(aimDir.dx, aimDir.dz);
+  if (hLen < 0.05) return null;
+  const hdx = aimDir.dx / hLen;
+  const hdz = aimDir.dz / hLen;
+
+  const supportY = Math.floor(actor.y - 0.08);
+  const yLevels = aimDir.dy < -0.55 ? [supportY, supportY - 1] : [supportY];
+  const seen = new Set<string>();
+
+  for (const ty of yLevels) {
+    for (const dist of [0.85, 1.35, 1.85]) {
+      const cx = Math.floor(actor.x + hdx * dist);
+      const cz = Math.floor(actor.z + hdz * dist);
+      const k = `${cx},${ty},${cz}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+
+      const overlaps =
+        Math.abs(actor.x - (cx + 0.5)) < 0.72 &&
+        Math.abs(actor.z - (cz + 0.5)) < 0.72 &&
+        actor.y < ty + 0.92 &&
+        actor.y + actor.height > ty + 0.05;
+      if (overlaps) continue;
+
+      if (canPlaceVoxelAt(voxels, teams, cx, ty, cz, mapWidth, mapDepth)) {
+        return { x: cx, y: ty, z: cz };
+      }
+    }
+  }
+
+  return null;
+}
+
+const HOTBAR_SORT_ORDER: Record<ItemSlotKind, number> = {
+  sword: 1,
+  knockback_stick: 2,
+  block_wool: 10,
+  block_wood: 11,
+  block_endstone: 12,
+  block_clay: 13,
+  block_glass: 14,
+  block_obsidian: 15,
+  block_ladder: 16,
+  block_stone_bricks: 17,
+  block_oak_log: 18,
+  block_quartz: 19,
+  block_gold: 19,
+  block_lantern: 19,
+  pickaxe: 20,
+  axe: 21,
+  shears: 22,
+  void_bow: 30,
+  fireball: 31,
+  tnt: 32,
+  popup_tower: 33,
+  golden_apple: 40,
+  potion_speed: 41,
+  potion_jump: 42,
+  potion_invis: 43,
+  magic_milk: 44,
+  ender_pearl: 45,
+  bridge_egg: 46,
+  golem_egg: 47,
+  arrow: 55,
+  ore_iron: 90,
+  ore_gold: 91,
+  ore_diamond: 92,
+  ore_emerald: 93,
+};
+
+export function organizeHotbar(actor: Actor): void {
+  const nonEmpty = actor.hotbar.filter((s): s is HotbarSlot => Boolean(s && s.count > 0));
+  const selectedRef = actor.hotbar[actor.selectedSlot];
+
+  const items = nonEmpty.filter((s) => !isOreSlotKind(s.kind));
+  const ores = nonEmpty.filter((s) => isOreSlotKind(s.kind));
+
+  items.sort((a, b) => (HOTBAR_SORT_ORDER[a.kind] ?? 50) - (HOTBAR_SORT_ORDER[b.kind] ?? 50));
+  ores.sort((a, b) => (HOTBAR_SORT_ORDER[a.kind] ?? 95) - (HOTBAR_SORT_ORDER[b.kind] ?? 95));
+
+  const next: (HotbarSlot | null)[] = Array(9).fill(null);
+  for (let i = 0; i < Math.min(9, items.length); i++) {
+    next[i] = items[i];
+  }
+  // Place collected ores right-aligned in empty trailing slots (9 -> 8 -> ...)
+  let oreWrite = 8;
+  for (let i = ores.length - 1; i >= 0; i--) {
+    while (oreWrite >= 0 && next[oreWrite] !== null) {
+      oreWrite--;
+    }
+    if (oreWrite >= 0) {
+      next[oreWrite] = ores[i];
+      oreWrite--;
+    }
+  }
+
+  actor.hotbar = next;
+  if (selectedRef) {
+    const newIdx = actor.hotbar.indexOf(selectedRef);
+    if (newIdx !== -1) actor.selectedSlot = newIdx;
+  }
+}
+
+export function isActorAtAnyBase(
+  actor: Pick<Actor, 'x' | 'z' | 'alive'>,
+  baseRects: ReadonlyArray<{ id: TeamId; x: number; z: number; w: number; d: number }>,
+  teams: Record<TeamId, TeamState>,
+): boolean {
+  if (!actor.alive) return false;
+  for (const r of baseRects) {
+    const team = teams[r.id];
+    if (!team) continue;
+    if (
+      actor.x >= r.x - 1.2 &&
+      actor.x <= r.x + r.w + 1.2 &&
+      actor.z >= r.z - 1.2 &&
+      actor.z <= r.z + r.d + 1.2
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface JumpStepResult {
+  jumped: boolean;
+  mode: 'none' | 'ground' | 'ladder';
+}
+
+export function applyActorJump(
+  actor: Pick<Actor, 'alive' | 'grounded' | 'vy' | 'jumpBoostTimer' | 'scaleX' | 'scaleY'>,
+  options: {
+    holdingJump: boolean;
+    inLadder: boolean;
+  },
+): JumpStepResult {
+  if (!actor.alive || !options.holdingJump) {
+    return { jumped: false, mode: 'none' };
+  }
+  if (options.inLadder) {
+    actor.vy = Math.max(actor.vy, 4.5);
+    return { jumped: true, mode: 'ladder' };
+  }
+  if (!actor.grounded) {
+    return { jumped: false, mode: 'none' };
+  }
+  actor.vy = actor.jumpBoostTimer > 0 ? 13.0 : 9.2;
+  actor.grounded = false;
+  actor.scaleX = 0.85;
+  actor.scaleY = 1.18;
+  return { jumped: true, mode: 'ground' };
+}
+
+export const CAMERA_MODE_ORDER: CameraMode[] = [
+  'first_person',
+  'third_person_back',
+  'third_person_front',
+];
+
+export function cycleCameraMode(current: CameraMode): CameraMode {
+  const idx = CAMERA_MODE_ORDER.indexOf(current);
+  return CAMERA_MODE_ORDER[(idx + 1) % CAMERA_MODE_ORDER.length];
+}
+
+export function getCameraPerspectiveLabel(mode: CameraMode): { short: string; full: string } {
+  switch (mode) {
+    case 'third_person_back':
+      return { short: '3rd Back', full: 'Third-Person Back' };
+    case 'third_person_front':
+      return { short: '3rd Front', full: 'Third-Person Front' };
+    default:
+      return { short: '1st', full: 'First-Person' };
+  }
+}
+
+export function computeThirdPersonCameraOffset(
+  yaw: number,
+  pitch: number,
+  mode: 'third_person_back' | 'third_person_front',
+): { dx: number; dy: number; dz: number } {
+  const cp = Math.cos(pitch);
+  const backX = Math.sin(yaw) * cp;
+  const backY = -Math.sin(pitch);
+  const backZ = Math.cos(yaw) * cp;
+  if (mode === 'third_person_front') {
+    return { dx: -backX, dy: backY, dz: -backZ };
+  }
+  return { dx: backX, dy: backY, dz: backZ };
+}
+
+export function hasVoxelLineOfSight(
+  voxels: Map<string, VoxelBlock>,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  mapWidth = MAP_WIDTH,
+  mapDepth = MAP_DEPTH,
+): boolean {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const totalDist = Math.hypot(dx, dy, dz);
+  if (totalDist < 1e-4) return true;
+
+  const ux = dx / totalDist;
+  const uy = dy / totalDist;
+  const uz = dz / totalDist;
+
+  // Nudge origin slightly along ray so exact integer boundaries enter the traversed voxel
+  const ox = ax + ux * 1e-4;
+  const oy = ay + uy * 1e-4;
+  const oz = az + uz * 1e-4;
+
+  let x = Math.floor(ox);
+  let y = Math.floor(oy);
+  let z = Math.floor(oz);
+
+  const endX = Math.floor(bx - ux * 1e-4);
+  const endY = Math.floor(by - uy * 1e-4);
+  const endZ = Math.floor(bz - uz * 1e-4);
+
+  const stepX = ux > 0 ? 1 : ux < 0 ? -1 : 0;
+  const stepY = uy > 0 ? 1 : uy < 0 ? -1 : 0;
+  const stepZ = uz > 0 ? 1 : uz < 0 ? -1 : 0;
+
+  const tDeltaX = stepX !== 0 ? Math.abs(1 / ux) : 1e9;
+  const tDeltaY = stepY !== 0 ? Math.abs(1 / uy) : 1e9;
+  const tDeltaZ = stepZ !== 0 ? Math.abs(1 / uz) : 1e9;
+
+  let tMaxX =
+    stepX > 0
+      ? (x + 1 - ox) * tDeltaX
+      : stepX < 0
+        ? (ox - x) * tDeltaX
+        : 1e9;
+  let tMaxY =
+    stepY > 0
+      ? (y + 1 - oy) * tDeltaY
+      : stepY < 0
+        ? (oy - y) * tDeltaY
+        : 1e9;
+  let tMaxZ =
+    stepZ > 0
+      ? (z + 1 - oz) * tDeltaZ
+      : stepZ < 0
+        ? (oz - z) * tDeltaZ
+        : 1e9;
+
+  const limitDist = totalDist - 1e-3;
+  for (let i = 0; i < 64; i++) {
+    if (inBounds(x, y, z, mapWidth, mapDepth)) {
+      const blk = voxels.get(voxelKey(x, y, z));
+      if (blk && blk.kind !== 'ladder') {
+        return false;
+      }
+    }
+    if (x === endX && y === endY && z === endZ) {
+      return true;
+    }
+    if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+      if (tMaxX > limitDist) break;
+      x += stepX;
+      tMaxX += tDeltaX;
+    } else if (tMaxY <= tMaxZ) {
+      if (tMaxY > limitDist) break;
+      y += stepY;
+      tMaxY += tDeltaY;
+    } else {
+      if (tMaxZ > limitDist) break;
+      z += stepZ;
+      tMaxZ += tDeltaZ;
+    }
+  }
+  return true;
+}
+
+export function hasActorMeleeLineOfSight(
+  voxels: Map<string, VoxelBlock>,
+  attacker: Pick<Actor, 'x' | 'y' | 'z' | 'height'>,
+  target: Pick<Actor, 'x' | 'y' | 'z' | 'height'>,
+  mapWidth = MAP_WIDTH,
+  mapDepth = MAP_DEPTH,
+): boolean {
+  const aEye = attacker.y + attacker.height * 0.85;
+  const aChest = attacker.y + attacker.height * 0.55;
+  const tEye = target.y + target.height * 0.85;
+  const tChest = target.y + target.height * 0.55;
+
+  return (
+    hasVoxelLineOfSight(
+      voxels,
+      attacker.x,
+      aEye,
+      attacker.z,
+      target.x,
+      tEye,
+      target.z,
+      mapWidth,
+      mapDepth,
+    ) ||
+    hasVoxelLineOfSight(
+      voxels,
+      attacker.x,
+      aEye,
+      attacker.z,
+      target.x,
+      tChest,
+      target.z,
+      mapWidth,
+      mapDepth,
+    ) ||
+    hasVoxelLineOfSight(
+      voxels,
+      attacker.x,
+      aChest,
+      attacker.z,
+      target.x,
+      tChest,
+      target.z,
+      mapWidth,
+      mapDepth,
+    )
+  );
+}
+
+export function findClosestLobbyStation(
+  playerX: number,
+  playerY: number,
+  playerZ: number,
+  stations: LobbyStationSpec[],
+  maxDist = 3.4,
+): LobbyStationSpec | null {
+  let best: LobbyStationSpec | null = null;
+  let bestDist = maxDist;
+  for (const st of stations) {
+    if (Math.abs(playerY - st.y) > 2.4) continue;
+    const d = Math.hypot(st.x - playerX, st.z - playerZ);
+    if (d < bestDist) {
+      bestDist = d;
+      best = st;
+    }
+  }
+  return best;
+}
+
+
+
+

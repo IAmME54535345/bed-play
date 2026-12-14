@@ -1,3 +1,12 @@
+import type { TeamId } from './types';
+import {
+  type MinecraftSkinData,
+  type MinecraftSkinModel,
+  sanitizeMinecraftSkinData,
+} from './mcSkin';
+
+export type { MinecraftSkinData, MinecraftSkinModel };
+
 export type AvatarHairStyleId = 'none' | 'classic' | 'spiky' | 'swept' | 'long';
 export type AvatarAccessoryId = 'none' | 'crown' | 'headband' | 'horns' | 'halo';
 export type AvatarOutfitId = 'tunic' | 'hoodie' | 'knight' | 'cyber';
@@ -13,6 +22,7 @@ export interface AvatarConfig {
   primaryColor: string;
   pantsColor: string;
   cape: AvatarCapeId;
+  minecraftSkin?: MinecraftSkinData | null;
 }
 
 export interface AvatarSwatch {
@@ -129,7 +139,9 @@ export function sanitizeAvatarConfig(raw: Partial<AvatarConfig> | null | undefin
   const outfits = new Set<AvatarOutfitId>(['tunic', 'hoodie', 'knight', 'cyber']);
   const capes = new Set<AvatarCapeId>(['none', 'team', 'royal', 'void']);
 
-  return {
+  const cleanSkin = sanitizeMinecraftSkinData(raw.minecraftSkin);
+
+  const out: AvatarConfig = {
     skinTone: isHexColor(raw.skinTone) ? raw.skinTone : DEFAULT_AVATAR.skinTone,
     eyeColor: isHexColor(raw.eyeColor) ? raw.eyeColor : DEFAULT_AVATAR.eyeColor,
     hairStyle: hairStyles.has(raw.hairStyle as AvatarHairStyleId)
@@ -146,6 +158,10 @@ export function sanitizeAvatarConfig(raw: Partial<AvatarConfig> | null | undefin
     pantsColor: isHexColor(raw.pantsColor) ? raw.pantsColor : DEFAULT_AVATAR.pantsColor,
     cape: capes.has(raw.cape as AvatarCapeId) ? (raw.cape as AvatarCapeId) : DEFAULT_AVATAR.cape,
   };
+  if (cleanSkin) {
+    out.minecraftSkin = cleanSkin;
+  }
+  return out;
 }
 
 export function loadAvatarConfig(): AvatarConfig {
@@ -189,3 +205,74 @@ export function getCapeHex(cape: AvatarCapeId, teamColor: string): string | null
   if (cape === 'royal') return '#eab308';
   return '#6d28d9';
 }
+
+export type MinecraftBotSkinId = 'steve' | 'alex';
+
+export const BOT_RANDOM_NAMES: readonly string[] = [
+  'BlazeKnight',
+  'VoxelFox',
+  'EnderWolf',
+  'SkyStriker',
+  'FrostByte',
+  'PixelDrift',
+  'NetherRex',
+  'CobaltJay',
+  'RubyHawk',
+  'NovaSpark',
+  'StormMiner',
+  'JadeViper',
+  'IronClaw',
+  'ObsidianZ',
+  'KitsunePvP',
+  'ShadowLeaf',
+  'CometCrafter',
+  'PrismBear',
+  'EchoRush',
+  'AeroLynx',
+  'QuarryKid',
+  'SolarFang',
+  'QuartzDash',
+  'CinderWing',
+  'TundraFox',
+  'AmberBolt',
+  'GlacierRay',
+  'VortexMint',
+  'RedstoneAce',
+  'OnyxBlade',
+  'Kestrel99',
+  'ZephyrKid',
+  'MithrilJay',
+  'MagmaCub',
+  'FalconBit',
+  'BedBreaker',
+];
+
+export function getMinecraftBotSkin(actorId: string, team: TeamId): MinecraftBotSkinId | null {
+  if (!actorId.startsWith('bot_')) return null;
+  const baseEven = team === 'red' || team === 'green' || team === 'purple' ? 0 : 1;
+  const indexedMatch = /^bot_[a-z]+_(\d+)$/.exec(actorId);
+  const slotIdx = indexedMatch ? Number(indexedMatch[1]) : 0;
+  return (baseEven + slotIdx) % 2 === 0 ? 'steve' : 'alex';
+}
+
+export function pickRandomBotName(usedNames?: Set<string>): string {
+  const available = usedNames
+    ? BOT_RANDOM_NAMES.filter((name) => !usedNames.has(name))
+    : BOT_RANDOM_NAMES;
+  const pool = available.length > 0 ? available : BOT_RANDOM_NAMES;
+  let chosen = pool[Math.floor(Math.random() * pool.length)];
+  if (usedNames && usedNames.has(chosen)) {
+    let suffix = 2;
+    while (usedNames.has(`${chosen}${suffix}`)) {
+      suffix++;
+    }
+    chosen = `${chosen}${suffix}`;
+  }
+  usedNames?.add(chosen);
+  return chosen;
+}
+
+export function getMinecraftBotName(_team: TeamId, _skinOverride?: MinecraftBotSkinId): string {
+  return pickRandomBotName();
+}
+

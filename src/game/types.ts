@@ -1,10 +1,41 @@
-export type TeamId = 'red' | 'blue' | 'green' | 'yellow';
+export type TeamId = 'red' | 'blue' | 'green' | 'yellow' | 'purple';
+
+export type GameMode = 'solo' | '1v1' | '2v2' | '3v3' | '4v4';
+
+export type MapThemeId =
+  | 'skyforge'
+  | 'frostspire'
+  | 'sunstone'
+  | 'void_citadel'
+  | 'obsidian_caldera';
 
 export type ResourceType = 'iron' | 'gold' | 'diamond' | 'emerald';
 
-export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+export type GamePhase = 'title' | 'lobby' | 'playing' | 'paused' | 'gameover';
 
-export type CameraMode = 'first_person' | 'third_person';
+export type LobbyInteractKind =
+  | { kind: 'mode'; mode: GameMode }
+  | { kind: 'kits' }
+  | { kind: 'map_cycle' }
+  | { kind: 'online' }
+  | { kind: 'avatar' }
+  | { kind: 'rank' }
+  | { kind: 'admin' }
+  | { kind: 'portal' };
+
+export interface LobbyStationSpec {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  title: string;
+  subtitle: string;
+  accentHex: string;
+  action: LobbyInteractKind;
+  npcRole: 'shop' | 'upgrades' | 'portal';
+}
+
+export type CameraMode = 'first_person' | 'third_person_back' | 'third_person_front';
 
 export type ArmorTier = 'leather' | 'chain' | 'iron' | 'diamond';
 
@@ -28,7 +59,21 @@ export type BlockKind =
   | 'obsidian'
   | 'ladder'
   | 'diamond_block'
-  | 'emerald_block';
+  | 'emerald_block'
+  | 'diamond_ore'
+  | 'emerald_ore'
+  | 'iron_ore'
+  | 'gold_ore'
+  | 'forge_block'
+  | 'snow_block'
+  | 'packed_ice'
+  | 'ice_bricks'
+  | 'sandstone'
+  | 'red_sandstone'
+  | 'gold_block'
+  | 'purpur_block'
+  | 'nether_bricks'
+  | 'magma_block';
 
 export type KitPassiveId =
   | 'rage_blade'
@@ -105,6 +150,11 @@ export type ItemSlotKind =
   | 'block_glass'
   | 'block_obsidian'
   | 'block_ladder'
+  | 'block_stone_bricks'
+  | 'block_oak_log'
+  | 'block_quartz'
+  | 'block_gold'
+  | 'block_lantern'
   | 'fireball'
   | 'tnt'
   | 'golden_apple'
@@ -115,7 +165,11 @@ export type ItemSlotKind =
   | 'bridge_egg'
   | 'ender_pearl'
   | 'popup_tower'
-  | 'golem_egg';
+  | 'golem_egg'
+  | 'ore_iron'
+  | 'ore_gold'
+  | 'ore_diamond'
+  | 'ore_emerald';
 
 export interface HotbarSlot {
   kind: ItemSlotKind;
@@ -385,7 +439,7 @@ export interface HudSnapshot {
   kitMaxCooldown: number;
   rageStacks: number;
   nearShop: boolean;
-  shopMode: 'none' | 'items' | 'upgrades';
+  shopMode: 'none' | 'items' | 'upgrades' | 'inventory' | 'settings';
   teams: Array<{
     id: TeamId;
     name: string;
@@ -398,13 +452,14 @@ export interface HudSnapshot {
     upgrades: TeamUpgradesState;
     traps: TrapId[];
   }>;
-  minimapActors: Array<{
-    tx: number;
-    tz: number;
-    color: string;
-    isPlayer: boolean;
-    invis: boolean;
-  }>;
+  mode: GameMode;
+  mapTheme: MapThemeId;
+  mapName: string;
+  mapWidth: number;
+  mapDepth: number;
+  baseRects: Array<{ id: TeamId; x: number; z: number; w: number; d: number }>;
+  midRect: { x: number; z: number; w: number; d: number };
+  diamondCenters: Array<{ x: number; z: number; size: number }>;
   stats: {
     kills: number;
     finalKills: number;
@@ -414,4 +469,26 @@ export interface HudSnapshot {
   };
   titleAlert: { title: string; subtitle: string; color: string; id: number } | null;
   killFeed: KillFeedEntry[];
+  lobbyTarget?: {
+    kind: LobbyInteractKind['kind'];
+    mode?: GameMode;
+    label: string;
+    hint: string;
+    accentHex: string;
+  } | null;
+  privilegeRole?: 'owner' | 'admin' | 'builder' | 'player';
+  castleEditsCount?: number;
+  lobbyFlyMode?: boolean;
+  godMode?: boolean;
+  frozenBots?: boolean;
+  roster?: Array<{
+    id: string;
+    name: string;
+    team: TeamId;
+    isPlayer: boolean;
+    alive: boolean;
+    hp: number;
+    maxHp: number;
+    isBot: boolean;
+  }>;
 }

@@ -9,7 +9,7 @@ import type {
   ServerToClientMsg,
 } from './netProtocol';
 import { normalizeRoomCode, sanitizePlayerName } from './netProtocol';
-import type { KitConfig, TeamId } from './types';
+import type { GameMode, KitConfig, MapThemeId, TeamId } from './types';
 
 const NAME_STORAGE_KEY = 'skyforge_bedwars_player_name_v1';
 
@@ -191,6 +191,8 @@ export class BedWarsNetClient implements OnlineTransport {
 
   public async createRoom(opts: {
     name: string;
+    mode: GameMode;
+    mapTheme?: MapThemeId;
     visibility: RoomVisibility;
     fillWithBots: boolean;
     kit: KitConfig;
@@ -200,6 +202,8 @@ export class BedWarsNetClient implements OnlineTransport {
     this.send({
       type: 'room:create',
       name: sanitizePlayerName(opts.name),
+      mode: opts.mode,
+      mapTheme: opts.mapTheme,
       visibility: opts.visibility,
       fillWithBots: opts.fillWithBots,
       kit: opts.kit,
@@ -225,6 +229,8 @@ export class BedWarsNetClient implements OnlineTransport {
 
   public async quickMatch(opts: {
     name: string;
+    mode: GameMode;
+    mapTheme?: MapThemeId;
     kit: KitConfig;
     avatar: AvatarConfig;
   }): Promise<void> {
@@ -232,6 +238,8 @@ export class BedWarsNetClient implements OnlineTransport {
     this.send({
       type: 'room:quick_match',
       name: sanitizePlayerName(opts.name),
+      mode: opts.mode,
+      mapTheme: opts.mapTheme,
       kit: opts.kit,
       avatar: opts.avatar,
     });
@@ -252,6 +260,14 @@ export class BedWarsNetClient implements OnlineTransport {
 
   public setTeam(team: TeamId): void {
     this.send({ type: 'room:set_team', team });
+  }
+
+  public setMode(mode: GameMode, mapTheme?: MapThemeId): void {
+    this.send({ type: 'room:set_mode', mode, mapTheme });
+  }
+
+  public setMapTheme(mapTheme: MapThemeId): void {
+    this.send({ type: 'room:set_map', mapTheme });
   }
 
   public setFillBots(fillWithBots: boolean): void {

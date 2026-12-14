@@ -14,13 +14,12 @@ try {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
-const TEAMS: Array<'red' | 'blue' | 'green' | 'yellow'> = ['red', 'blue', 'green', 'yellow'];
 
 async function bootstrap() {
   const [
-    { DEFAULT_AVATAR, sanitizeAvatarConfig },
+    { DEFAULT_AVATAR, getMinecraftBotSkin, pickRandomBotName, sanitizeAvatarConfig },
     { BUILTIN_KITS },
-    { BASE_Y, buildArenaMap, inBounds, voxelKey },
+    { BASE_Y, buildArenaMap, GAME_MODES, inBounds, MAP_THEMES, voxelKey },
     {
       generateRoomCode,
       normalizeRoomCode,
@@ -38,9 +37,16 @@ async function bootstrap() {
       destroyBed,
       getKitCooldown,
       getMatchProgression,
+      getTeamSpawnOffset,
       handleActorDeath,
+      hasActorMeleeLineOfSight,
+      isActorAtAnyBase,
+      MATCH_DURATION_SECONDS,
       placeVoxelAt,
+      resolveTimeoutWinner,
       stepActorRegeneration,
+      syncOreHotbarSlots,
+      swapHotbarSlots,
     },
     { addHotbarItem, purchaseShopItem, purchaseTeamTrap, purchaseTeamUpgrade, SHOP_ITEMS },
   ] = await Promise.all([
@@ -62,14 +68,27 @@ async function bootstrap() {
   type ServerToClientMsg = import('./src/game/netProtocol').ServerToClientMsg;
   type Actor = import('./src/game/types').Actor;
   type BlockKind = import('./src/game/types').BlockKind;
+  type GameMode = import('./src/game/types').GameMode;
   type GeneratorNode = import('./src/game/types').GeneratorNode;
   type KitConfig = import('./src/game/types').KitConfig;
+  type MapThemeId = import('./src/game/types').MapThemeId;
   type Projectile = import('./src/game/types').Projectile;
   type ResourceDrop = import('./src/game/types').ResourceDrop;
   type TeamId = import('./src/game/types').TeamId;
   type TeamState = import('./src/game/types').TeamState;
   type TntEntity = import('./src/game/types').TntEntity;
   type VoxelBlock = import('./src/game/types').VoxelBlock;
+
+  function sanitizeMode(raw: unknown): GameMode {
+    return raw === '1v1' || raw === '2v2' || raw === '3v3' || raw === '4v4' ? raw : 'solo';
+  }
+
+  function sanitizeMapTheme(raw: unknown, mode: GameMode): MapThemeId {
+    if (typeof raw === 'string' && raw in MAP_THEMES) {
+      return raw as MapThemeId;
+    }
+    return GAME_MODES[mode].defaultMap;
+  }
 
   function sanitizeKit(raw: unknown): KitConfig {
     const fallback = BUILTIN_KITS[0];
@@ -146,7 +165,15 @@ async function bootstrap() {
   }
 
   class ServerMatch {
+    public mode: GameMode;
+    public mapTheme: MapThemeId;
+    public mapWidth: number;
+    public mapDepth: number;
+    public centerX: number;
+    public centerZ: number;
+    public activeTeams: TeamId[];
     public voxels: Map<string, VoxelBlock>;
+    public baseRects: Array<{ id: TeamId; x: number; z: number; w: number; d: number }>;
     public teams: Record<TeamId, TeamState>;
     public generators: GeneratorNode[];
     public drops: ResourceDrop[] = [];
@@ -171,22 +198,38 @@ async function bootstrap() {
       members: RoomMember[],
       fillWithBots: boolean,
     ) {
-      const arena = buildArenaMap();
+      const arena = buildArenaMap(room.mode, room.mapTheme);
+      this.mode = arena.mode;
+      this.mapTheme = arena.mapTheme;
+      this.mapWidth = arena.mapWidth;
+      this.mapDepth = arena.mapDepth;
+      this.centerX = arena.centerX;
+      this.centerZ = arena.centerZ;
+      this.activeTeams = [...arena.activeTeams];
       this.voxels = arena.voxels;
+      this.baseRects = arena.baseRects;
       this.teams = arena.teams;
       this.generators = arena.generators;
 
+      const teamCounts: Record<TeamId, number> = { red: 0, blue: 0, green: 0, yellow: 0, purple: 0 };
       const occupiedTeams = new Set<TeamId>();
       for (const m of members) {
         occupiedTeams.add(m.team);
+        const idx = teamCounts[m.team]++;
+        const sp = this.teams[m.team].spawnTile;
+        const off = getTeamSpawnOffset(idx, sp, this.centerX, this.centerZ);
         const actor = createActorFromKit(
           m.client.id,
           m.client.name,
           m.team,
           false,
           m.client.kit,
-          this.teams[m.team].spawnTile,
+          sp,
+          this.centerX,
+          this.centerZ,
         );
+        actor.x += off.dx;
+        actor.z += off.dz;
         this.actors.push(actor);
         this.actorAvatars.set(actor.id, m.client.avatar);
         this.actorStats.set(actor.id, {
@@ -198,33 +241,43 @@ async function bootstrap() {
         });
       }
 
-      const shouldSpawnBots = fillWithBots || occupiedTeams.size <= 1;
-      const botPresets: Record<TeamId, { name: string; kit: KitConfig; policy: Actor['policy'] }> = {
-        red: { name: 'Red Striker', kit: BUILTIN_KITS[0], policy: 'rusher' },
-        blue: { name: 'Blue Rusher', kit: BUILTIN_KITS[1], policy: 'rusher' },
-        green: { name: 'Green Warden', kit: BUILTIN_KITS[5], policy: 'juggernaut' },
-        yellow: { name: 'Yellow Pyro', kit: BUILTIN_KITS[3], policy: 'saboteur' },
-      };
+      const shouldSpawnBots = this.mode !== '1v1' && (fillWithBots || occupiedTeams.size <= 1);
+      const botKits = [BUILTIN_KITS[0], BUILTIN_KITS[1], BUILTIN_KITS[3], BUILTIN_KITS[2]];
+      const botPolicies: Array<Actor['policy']> = ['rusher', 'juggernaut', 'saboteur', 'rusher'];
 
-      for (const teamId of TEAMS) {
-        if (occupiedTeams.has(teamId)) continue;
-        if (shouldSpawnBots) {
-          const preset = botPresets[teamId];
-          const bot = createActorFromKit(
-            `bot_${teamId}`,
-            preset.name,
-            teamId,
-            false,
-            preset.kit,
-            this.teams[teamId].spawnTile,
-          );
-          bot.policy = preset.policy;
-          bot.aiState = 'gather';
-          bot.aiTimer = 2.2;
-          this.actors.push(bot);
-        } else {
+      const usedBotNames = new Set<string>(this.actors.map((a) => a.name));
+
+      for (const teamId of this.activeTeams) {
+        const humanCount = teamCounts[teamId];
+        if (!shouldSpawnBots && humanCount === 0) {
           destroyBed(this.teams, this.voxels, teamId);
           this.teams[teamId].eliminated = true;
+          continue;
+        }
+        if (!shouldSpawnBots) continue;
+
+        const targetPerTeam = this.mode === 'solo' ? (humanCount > 0 ? humanCount : 1) : arena.playersPerTeam;
+        for (let slot = humanCount; slot < targetPerTeam; slot++) {
+          const sp = this.teams[teamId].spawnTile;
+          const off = getTeamSpawnOffset(slot, sp, this.centerX, this.centerZ);
+          const botId = slot === 0 ? `bot_${teamId}` : `bot_${teamId}_${slot}`;
+          const botName = pickRandomBotName(usedBotNames);
+          const bot = createActorFromKit(
+            botId,
+            botName,
+            teamId,
+            false,
+            botKits[(slot + (teamId === 'blue' ? 1 : 0)) % botKits.length],
+            this.teams[teamId].spawnTile,
+            this.centerX,
+            this.centerZ,
+          );
+          bot.x += off.dx;
+          bot.z += off.dz;
+          bot.policy = botPolicies[(slot + (teamId === 'blue' ? 1 : 0)) % botPolicies.length];
+          bot.aiState = slot % 2 === 0 ? 'gather' : 'defend';
+          bot.aiTimer = 2.0 + slot * 0.6;
+          this.actors.push(bot);
         }
       }
     }
@@ -238,6 +291,8 @@ async function bootstrap() {
           type: 'match:started',
           init: {
             roomCode: this.room.code,
+            mode: this.mode,
+            mapTheme: this.mapTheme,
             selfId: m.client.id,
             localTeam: m.team,
             actors: actorDtos,
@@ -327,7 +382,7 @@ async function bootstrap() {
     }
 
     private toTeamDtos() {
-      return TEAMS.map((id) => ({
+      return this.activeTeams.map((id) => ({
         id,
         bedAlive: this.teams[id].bedAlive,
         eliminated: this.teams[id].eliminated,
@@ -338,10 +393,40 @@ async function bootstrap() {
 
     public removeHuman(clientId: string): void {
       const actor = this.actors.find((a) => a.id === clientId);
-      if (actor && actor.alive) {
-        this.processKill(actor, undefined, 'disconnected');
-      }
       this.actors = this.actors.filter((a) => a.id !== clientId);
+      if (!actor || this.ended) return;
+
+      const remainingTeammates = this.actors.filter(
+        (a) => a.team === actor.team && a.policy !== 'golem',
+      );
+      if (remainingTeammates.length === 0 && !this.teams[actor.team].eliminated) {
+        destroyBed(this.teams, this.voxels, actor.team);
+        this.teams[actor.team].eliminated = true;
+      }
+      this.broadcast({
+        type: 'match:killed',
+        victimId: actor.id,
+        victimName: actor.name,
+        victimTeam: actor.team,
+        cause: 'disconnected',
+        finalKill: remainingTeammates.length === 0,
+      });
+
+      const aliveTeams = this.activeTeams
+        .map((id) => this.teams[id])
+        .filter((t) => !t.eliminated);
+      if (aliveTeams.length <= 1) {
+        const winner = aliveTeams[0] ?? null;
+        this.stop();
+        this.room.inMatch = false;
+        this.room.match = null;
+        this.broadcast({
+          type: 'match:over',
+          winnerTeam: winner ? winner.id : null,
+          winnerName: winner ? winner.name : 'Draw',
+        });
+        this.room.broadcastRoomState();
+      }
     }
 
     public handleClientMessage(client: ClientSession, msg: ClientToServerMsg): void {
@@ -364,9 +449,9 @@ async function bootstrap() {
           }
           // Reject impossible teleports while allowing normal jumps, pearls, and knockback.
           if (Math.hypot(p.x - actor.x, p.z - actor.z) <= 12 && Math.abs(p.y - actor.y) <= 10) {
-            actor.x = Math.max(-6, Math.min(51, p.x));
+            actor.x = Math.max(-6, Math.min(this.mapWidth + 6, p.x));
             actor.y = Math.max(-6, Math.min(34, p.y));
-            actor.z = Math.max(-6, Math.min(51, p.z));
+            actor.z = Math.max(-6, Math.min(this.mapDepth + 6, p.z));
           }
           actor.vx = Math.max(-25, Math.min(25, Number(p.vx) || 0));
           actor.vy = Math.max(-35, Math.min(25, Number(p.vy) || 0));
@@ -390,7 +475,7 @@ async function bootstrap() {
           if (!expectedKind || expectedKind !== msg.kind) return;
           const dist = Math.hypot(actor.x - (msg.x + 0.5), actor.z - (msg.z + 0.5));
           if (dist > 6.5 || Math.abs(actor.y + 1 - msg.y) > 6.5) return;
-          if (placeVoxelAt(this.voxels, this.teams, msg.x, msg.y, msg.z, expectedKind, actor.team)) {
+          if (placeVoxelAt(this.voxels, this.teams, msg.x, msg.y, msg.z, expectedKind, actor.team, this.mapWidth, this.mapDepth)) {
             this.consumeSlot(actor, slotIdx);
             const st = this.actorStats.get(actor.id);
             if (st) st.blocksPlaced += 1;
@@ -423,7 +508,7 @@ async function bootstrap() {
                 if (!isEdge) continue;
                 if (h === 0 && dz === -Math.round(msg.fdz) && dx === -Math.round(msg.fdx)) continue;
                 if (h === 3 && (Math.abs(dx) + Math.abs(dz)) % 2 === 1) continue;
-                if (placeVoxelAt(this.voxels, this.teams, cx + dx, by + h, cz + dz, 'wool', actor.team)) {
+                if (placeVoxelAt(this.voxels, this.teams, cx + dx, by + h, cz + dz, 'wool', actor.team, this.mapWidth, this.mapDepth)) {
                   count++;
                   this.broadcast({
                     type: 'match:block_placed',
@@ -436,7 +521,7 @@ async function bootstrap() {
                 }
               }
             }
-            if (h < 3 && placeVoxelAt(this.voxels, this.teams, cx, by + h, cz, 'ladder', actor.team)) {
+            if (h < 3 && placeVoxelAt(this.voxels, this.teams, cx, by + h, cz, 'ladder', actor.team, this.mapWidth, this.mapDepth)) {
               this.broadcast({
                 type: 'match:block_placed',
                 x: cx,
@@ -483,6 +568,7 @@ async function bootstrap() {
           if (!target || !target.alive || target.team === actor.team) return;
           const dist = Math.hypot(target.x - actor.x, target.z - actor.z);
           if (dist > 5.0 || Math.abs(target.y - actor.y) > 3.5) return;
+          if (!hasActorMeleeLineOfSight(this.voxels, actor, target, this.mapWidth, this.mapDepth)) return;
           actor.attackCooldown = 0.2;
           actor.attackSwingTimer = 0.16;
           const slot = actor.hotbar[actor.selectedSlot];
@@ -570,6 +656,8 @@ async function bootstrap() {
             false,
             BUILTIN_KITS[5],
             this.teams[actor.team].bedFoot,
+            this.centerX,
+            this.centerZ,
           );
           golem.policy = 'golem';
           golem.maxHp = 180;
@@ -653,7 +741,7 @@ async function bootstrap() {
               for (let s = 1; s <= 5; s++) {
                 const bx = Math.floor(actor.x + fdx * s);
                 const bz = Math.floor(actor.z + fdz * s);
-                if (inBounds(bx, by, bz) && !this.voxels.has(voxelKey(bx, by, bz))) {
+                if (inBounds(bx, by, bz, this.mapWidth, this.mapDepth) && !this.voxels.has(voxelKey(bx, by, bz))) {
                   this.voxels.set(voxelKey(bx, by, bz), {
                     kind: 'wool',
                     hp: 24,
@@ -691,7 +779,7 @@ async function bootstrap() {
                 const tx = actor.x + dx * dist;
                 const tz = actor.z + dz * dist;
                 const ty = Math.max(BASE_Y, Math.round(actor.y + dy * dist));
-                if (inBounds(Math.floor(tx), ty, Math.floor(tz)) && !this.collidesVoxelBox(tx, ty, tz, actor.radius, actor.height)) {
+                if (inBounds(Math.floor(tx), ty, Math.floor(tz), this.mapWidth, this.mapDepth) && !this.collidesVoxelBox(tx, ty, tz, actor.radius, actor.height)) {
                   actor.x = tx;
                   actor.y = ty;
                   actor.z = tz;
@@ -722,6 +810,10 @@ async function bootstrap() {
           break;
         }
         case 'match:shop_buy': {
+          if (!isActorAtAnyBase(actor, this.baseRects, this.teams)) {
+            this.sendTo(client, { type: 'error', message: 'You can only use the Item Shop at a base!' });
+            return;
+          }
           const item = SHOP_ITEMS.find((i) => i.id === msg.itemId);
           if (!item) return;
           const res = purchaseShopItem(actor, item);
@@ -733,6 +825,10 @@ async function bootstrap() {
           break;
         }
         case 'match:upgrade_buy': {
+          if (!isActorAtAnyBase(actor, this.baseRects, this.teams)) {
+            this.sendTo(client, { type: 'error', message: 'You can only use Team Upgrades at a base!' });
+            return;
+          }
           const team = this.teams[actor.team];
           const res = purchaseTeamUpgrade(
             actor.wallet,
@@ -740,6 +836,7 @@ async function bootstrap() {
             msg.upgradeId as keyof TeamState['upgrades'],
           );
           if (res.ok) {
+            syncOreHotbarSlots(actor);
             this.selfDirty.add(actor.id);
             this.broadcast({
               type: 'match:feed',
@@ -750,15 +847,26 @@ async function bootstrap() {
           break;
         }
         case 'match:trap_buy': {
+          if (!isActorAtAnyBase(actor, this.baseRects, this.teams)) {
+            this.sendTo(client, { type: 'error', message: 'You can only buy Base Traps at a base!' });
+            return;
+          }
           const team = this.teams[actor.team];
           const res = purchaseTeamTrap(actor.wallet, team, msg.trapId);
           if (res.ok) {
+            syncOreHotbarSlots(actor);
             this.selfDirty.add(actor.id);
             this.broadcast({
               type: 'match:feed',
               text: `${team.name} armed a Base Trap (${team.traps.length}/3)!`,
               color: '#38bdf8',
             });
+          }
+          break;
+        }
+        case 'match:swap_slot': {
+          if (swapHotbarSlots(actor, msg.from, msg.to)) {
+            this.selfDirty.add(actor.id);
           }
           break;
         }
@@ -942,6 +1050,20 @@ async function bootstrap() {
           }
         }
       }
+      if (this.matchTime >= MATCH_DURATION_SECONDS && !this.ended) {
+        this.matchTime = MATCH_DURATION_SECONDS;
+        const winnerTeamId = resolveTimeoutWinner(this.teams, this.actors, this.activeTeams);
+        const winner = winnerTeamId ? this.teams[winnerTeamId] : null;
+        this.stop();
+        this.room.inMatch = false;
+        this.room.match = null;
+        this.broadcast({
+          type: 'match:over',
+          winnerTeam: winner ? winner.id : null,
+          winnerName: winner ? winner.name : 'Draw',
+        });
+        this.room.broadcastRoomState();
+      }
     }
 
     private stepGenerators(dt: number): void {
@@ -992,18 +1114,29 @@ async function bootstrap() {
     private stepActors(dt: number): void {
       for (const actor of [...this.actors]) {
         if (!actor.alive) {
-          if (this.teams[actor.team].eliminated) continue;
+          if (this.teams[actor.team].eliminated || actor.respawnTimer <= 0) continue;
           actor.respawnTimer -= dt;
           if (actor.respawnTimer <= 0) {
             actor.alive = true;
             actor.hp = actor.maxHp;
+            actor.shieldHp = 0;
+            actor.rageStacks = 0;
             actor.regenTimer = 0;
             actor.outOfCombatTimer = 4.0;
             actor.invulnTimer = 1.5;
             const sp = this.teams[actor.team].spawnTile;
-            actor.x = sp.x + 0.5;
+            const teamSlot = this.actors
+              .filter((a) => a.team === actor.team && a.policy !== 'golem')
+              .findIndex((a) => a.id === actor.id);
+            const off = getTeamSpawnOffset(
+              Math.max(0, teamSlot),
+              sp,
+              this.centerX,
+              this.centerZ,
+            );
+            actor.x = sp.x + 0.5 + off.dx;
             actor.y = sp.y;
-            actor.z = sp.z + 0.5;
+            actor.z = sp.z + 0.5 + off.dz;
             actor.vx = 0;
             actor.vy = 0;
             actor.vz = 0;
@@ -1101,6 +1234,7 @@ async function bootstrap() {
               amt = Math.max(amt + 1, Math.ceil(amt * 1.35));
             }
             actor.wallet[d.type] += amt;
+            syncOreHotbarSlots(actor);
             this.selfDirty.add(actor.id);
             const ownerMember = this.room.members.find((m) => m.client.id === actor.id);
             if (ownerMember) {
@@ -1156,12 +1290,21 @@ async function bootstrap() {
 
         const nearEnemy = this.actors
           .filter((a) => a.team !== bot.team && a.alive && a.invisTimer <= 0)
-          .sort((a, b) => Math.hypot(a.x - bot.x, a.z - bot.z) - Math.hypot(b.x - bot.x, b.z - bot.z))[0];
+          .map((a) => {
+            const d = Math.hypot(a.x - bot.x, a.z - bot.z);
+            const los =
+              d < 7.5
+                ? hasActorMeleeLineOfSight(this.voxels, bot, a, this.mapWidth, this.mapDepth)
+                : false;
+            return { actor: a, dist: d, score: d + (los ? 0 : 4.0) };
+          })
+          .sort((a, b) => a.score - b.score)[0]?.actor;
 
         if (nearEnemy && Math.hypot(nearEnemy.x - bot.x, nearEnemy.z - bot.z) < 7.5) {
           const dist = Math.hypot(nearEnemy.x - bot.x, nearEnemy.z - bot.z);
+          const hasLos = hasActorMeleeLineOfSight(this.voxels, bot, nearEnemy, this.mapWidth, this.mapDepth);
           bot.yaw = Math.atan2(-(nearEnemy.x - bot.x), -(nearEnemy.z - bot.z));
-          if (dist < 2.6 && Math.abs(nearEnemy.y - bot.y) < 1.8) {
+          if (hasLos && dist < 2.6 && Math.abs(nearEnemy.y - bot.y) < 1.8) {
             if (bot.attackCooldown <= 0) {
               bot.attackCooldown = 0.65;
               bot.attackSwingTimer = 0.16;
@@ -1179,8 +1322,8 @@ async function bootstrap() {
           }
         } else {
           const bedTargets = Object.values(this.teams).filter((t) => t.id !== bot.team && !t.eliminated && t.bedAlive);
-          let gx = 22.5;
-          let gz = 22.5;
+          let gx = this.centerX;
+          let gz = this.centerZ;
           if (bedTargets.length > 0) {
             bedTargets.sort(
               (a, b) => Math.hypot(a.bedFoot.x - bot.x, a.bedFoot.z - bot.z) - Math.hypot(b.bedFoot.x - bot.x, b.bedFoot.z - bot.z),
@@ -1204,7 +1347,13 @@ async function bootstrap() {
         const gx = target ? target.x : team.bedFoot.x + 0.5;
         const gz = target ? target.z : team.bedFoot.z + 0.5;
         this.steerBot(bot, gx, gz, 3.1, dt, false);
-        if (target && Math.hypot(target.x - bot.x, target.z - bot.z) < 2.2 && bot.attackCooldown <= 0) {
+        if (
+          target &&
+          Math.hypot(target.x - bot.x, target.z - bot.z) < 2.2 &&
+          Math.abs(target.y - bot.y) < 2.0 &&
+          hasActorMeleeLineOfSight(this.voxels, bot, target, this.mapWidth, this.mapDepth) &&
+          bot.attackCooldown <= 0
+        ) {
           bot.attackCooldown = 0.7;
           bot.attackSwingTimer = 0.16;
           this.damageAndKnock(bot, target, 16, 9.5, false);
@@ -1256,14 +1405,18 @@ async function bootstrap() {
       const az = Math.floor(bot.z + fz * 0.85);
       const by = Math.floor(bot.y);
 
-      const frontBlk = this.voxels.get(voxelKey(ax, by, az));
+      const rawFoot = this.voxels.get(voxelKey(ax, by, az));
+      const frontBlk = rawFoot && rawFoot.kind !== 'ladder' ? rawFoot : undefined;
+      const rawHead = this.voxels.get(voxelKey(ax, by + 1, az));
+      const frontHeadBlk = rawHead && rawHead.kind !== 'ladder' ? rawHead : undefined;
+
       if (frontBlk && !frontBlk.protectedMap) {
         if (frontBlk.bedTeam && frontBlk.bedTeam !== bot.team) {
           this.breakTeamBed(frontBlk.bedTeam, bot);
           bot.attackSwingTimer = 0.14;
           return;
         }
-        if (!this.voxels.has(voxelKey(ax, by + 1, az)) && !this.voxels.has(voxelKey(ax, by + 2, az))) {
+        if (!frontHeadBlk && !this.voxels.has(voxelKey(ax, by + 2, az))) {
           if (bot.grounded) {
             bot.vy = 9.0;
             bot.grounded = false;
@@ -1277,13 +1430,65 @@ async function bootstrap() {
           }
           return;
         }
+      } else if (!frontBlk && frontHeadBlk && !frontHeadBlk.protectedMap) {
+        frontHeadBlk.hp -= 18 * dt;
+        bot.attackSwingTimer = 0.14;
+        if (frontHeadBlk.hp <= 0) {
+          this.voxels.delete(voxelKey(ax, by + 1, az));
+          this.broadcast({ type: 'match:block_broken', x: ax, y: by + 1, z: az, kind: frontHeadBlk.kind });
+        }
+        return;
+      }
+
+      if ((frontBlk && frontBlk.protectedMap) || (frontHeadBlk && frontHeadBlk.protectedMap)) {
+        const angles = [
+          Math.PI * 0.32,
+          -Math.PI * 0.32,
+          Math.PI * 0.55,
+          -Math.PI * 0.55,
+          Math.PI * 0.78,
+          -Math.PI * 0.78,
+        ];
+        let bestDirX = 0;
+        let bestDirZ = 0;
+        let bestScore = -1e9;
+        for (const ang of angles) {
+          const c = Math.cos(ang);
+          const s = Math.sin(ang);
+          const sx = fx * c - fz * s;
+          const sz = fx * s + fz * c;
+          const cx = Math.floor(bot.x + sx * 0.9);
+          const cz = Math.floor(bot.z + sz * 0.9);
+          const footCell = this.voxels.get(voxelKey(cx, by, cz));
+          const headCell = this.voxels.get(voxelKey(cx, by + 1, cz));
+          if ((footCell && footCell.kind !== 'ladder') || (headCell && headCell.kind !== 'ladder')) {
+            continue;
+          }
+          const hasFloor =
+            this.voxels.has(voxelKey(cx, by - 1, cz)) || this.voxels.has(voxelKey(cx, by - 2, cz));
+          if (!hasFloor) continue;
+          const forwardAlign = sx * fx + sz * fz;
+          const momentumBias = (bot.vx * sx + bot.vz * sz) * 0.35;
+          const score = forwardAlign + momentumBias;
+          if (score > bestScore) {
+            bestScore = score;
+            bestDirX = sx;
+            bestDirZ = sz;
+          }
+        }
+        if (bestScore > -1e8) {
+          bot.yaw = Math.atan2(-bestDirX, -bestDirZ);
+          bot.vx += (bestDirX * speed - bot.vx) * Math.min(1, dt * 10);
+          bot.vz += (bestDirZ * speed - bot.vz) * Math.min(1, dt * 10);
+        }
+        return;
       }
 
       if (!this.voxels.has(voxelKey(ax, by - 1, az)) && !this.voxels.has(voxelKey(ax, by - 2, az))) {
         if (allowBridge) {
           const woolSlot = bot.hotbar.find((s) => s?.kind === 'block_wool');
-          if (woolSlot && woolSlot.count > 0 && canPlaceVoxelAt(this.voxels, this.teams, ax, BASE_Y - 1, az)) {
-            placeVoxelAt(this.voxels, this.teams, ax, BASE_Y - 1, az, 'wool', bot.team);
+          if (woolSlot && woolSlot.count > 0 && canPlaceVoxelAt(this.voxels, this.teams, ax, BASE_Y - 1, az, this.mapWidth, this.mapDepth)) {
+            placeVoxelAt(this.voxels, this.teams, ax, BASE_Y - 1, az, 'wool', bot.team, this.mapWidth, this.mapDepth);
             woolSlot.count -= 1;
             this.broadcast({
               type: 'match:block_placed',
@@ -1319,7 +1524,7 @@ async function bootstrap() {
         const gy = Math.floor(pr.y);
         const gz = Math.floor(pr.z);
 
-        if (pr.kind === 'bridge_egg' && inBounds(gx, gy - 1, gz)) {
+        if (pr.kind === 'bridge_egg' && inBounds(gx, gy - 1, gz, this.mapWidth, this.mapDepth)) {
           const key = voxelKey(gx, gy - 1, gz);
           if (pr.lastTileKey !== key) {
             pr.lastTileKey = key;
@@ -1338,7 +1543,7 @@ async function bootstrap() {
         }
 
         let hit = pr.life <= 0 || pr.y < 0;
-        if (inBounds(gx, gy, gz) && this.voxels.has(voxelKey(gx, gy, gz)) && pr.kind !== 'bridge_egg') {
+        if (inBounds(gx, gy, gz, this.mapWidth, this.mapDepth) && this.voxels.has(voxelKey(gx, gy, gz)) && pr.kind !== 'bridge_egg') {
           hit = true;
         }
 
@@ -1548,7 +1753,7 @@ async function bootstrap() {
     }
 
     private processKill(victim: Actor, killer?: Actor, cause = 'slain'): void {
-      const { finalKill } = handleActorDeath(victim, this.teams, killer);
+      const { finalKill } = handleActorDeath(victim, this.teams, killer, this.actors);
       if (victim.policy === 'golem') {
         this.actors = this.actors.filter((a) => a.id !== victim.id);
         return;
@@ -1576,8 +1781,10 @@ async function bootstrap() {
         finalKill,
       });
 
-      // Check victory across all teams: at most 1 non-eliminated team remaining
-      const aliveTeams = Object.values(this.teams).filter((t) => !t.eliminated);
+      // Check victory across active teams: at most 1 non-eliminated team remaining
+      const aliveTeams = this.activeTeams
+        .map((id) => this.teams[id])
+        .filter((t) => !t.eliminated);
       if (aliveTeams.length <= 1) {
         const winner = aliveTeams[0] ?? null;
         this.stop();
@@ -1604,17 +1811,74 @@ async function bootstrap() {
     constructor(
       public code: string,
       public visibility: RoomVisibility,
+      public mode: GameMode,
+      public mapTheme: MapThemeId,
       public fillWithBots: boolean,
       hostClient: ClientSession,
     ) {
+      if (this.mode === '1v1') {
+        this.fillWithBots = false;
+      }
       this.hostId = hostClient.id;
       this.members.push({ client: hostClient, team: 'red' });
       hostClient.roomCode = code;
     }
 
+    public maxPlayers(): number {
+      const spec = GAME_MODES[this.mode];
+      return spec.activeTeams.length * spec.playersPerTeam;
+    }
+
+    public setMode(nextMode: GameMode, nextMapTheme?: MapThemeId): void {
+      this.mode = nextMode;
+      this.mapTheme = sanitizeMapTheme(nextMapTheme, nextMode);
+      if (nextMode === '1v1') {
+        this.fillWithBots = false;
+      }
+      const spec = GAME_MODES[nextMode];
+      const counts: Record<TeamId, number> = { red: 0, blue: 0, green: 0, yellow: 0, purple: 0 };
+      const kept: RoomMember[] = [];
+      const relocate: RoomMember[] = [];
+
+      for (const m of this.members) {
+        if (spec.activeTeams.includes(m.team) && counts[m.team] < spec.playersPerTeam) {
+          counts[m.team]++;
+          kept.push(m);
+        } else {
+          relocate.push(m);
+        }
+      }
+      for (const m of relocate) {
+        let bestTeam = spec.activeTeams[0];
+        let bestCount = Infinity;
+        for (const t of spec.activeTeams) {
+          if (counts[t] < bestCount) {
+            bestCount = counts[t];
+            bestTeam = t;
+          }
+        }
+        counts[bestTeam]++;
+        m.team = bestTeam;
+        kept.push(m);
+      }
+      this.members = kept;
+    }
+
     public pickOpenTeam(): TeamId | null {
-      const used = new Set(this.members.map((m) => m.team));
-      return TEAMS.find((t) => !used.has(t)) ?? null;
+      const spec = GAME_MODES[this.mode];
+      const counts: Record<TeamId, number> = { red: 0, blue: 0, green: 0, yellow: 0, purple: 0 };
+      for (const m of this.members) {
+        counts[m.team] += 1;
+      }
+      let best: TeamId | null = null;
+      let bestCount = Infinity;
+      for (const t of spec.activeTeams) {
+        if (counts[t] < spec.playersPerTeam && counts[t] < bestCount) {
+          best = t;
+          bestCount = counts[t];
+        }
+      }
+      return best;
     }
 
     public addChat(senderId: string, senderName: string, team: TeamId | undefined, text: string): RoomChatMessage | null {
@@ -1638,8 +1902,10 @@ async function bootstrap() {
       return {
         code: this.code,
         hostName: host?.client.name ?? 'Host',
+        mode: this.mode,
+        mapTheme: this.mapTheme,
         playerCount: this.members.length,
-        maxPlayers: 4,
+        maxPlayers: this.maxPlayers(),
         visibility: this.visibility,
         inMatch: this.inMatch,
         fillWithBots: this.fillWithBots,
@@ -1663,6 +1929,8 @@ async function bootstrap() {
               room: {
                 code: this.code,
                 visibility: this.visibility,
+                mode: this.mode,
+                mapTheme: this.mapTheme,
                 hostId: this.hostId,
                 selfId: m.client.id,
                 fillWithBots: this.fillWithBots,
@@ -1719,7 +1987,7 @@ async function bootstrap() {
   function publicRoomsList(): RoomSummary[] {
     const out: RoomSummary[] = [];
     for (const room of rooms.values()) {
-      if (room.visibility === 'public' && !room.inMatch && room.members.length < 4) {
+      if (room.visibility === 'public' && !room.inMatch && room.members.length < room.maxPlayers()) {
         out.push(room.toSummary());
         if (out.length >= 20) break;
       }
@@ -1729,26 +1997,34 @@ async function bootstrap() {
 
   const app = express();
   app.set('trust proxy', 1);
+
+  let serverReady = false;
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size });
+    res.json({ ok: true, ready: serverReady, rooms: rooms.size });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await import('vite');
-    const viteServer = await vite.createServer({
-      server: { middlewareMode: true, hmr: false },
-      appType: 'spa',
-    });
-    app.use(viteServer.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
+  let resolveReady!: () => void;
+  let rejectReady!: (err: unknown) => void;
+  const readyPromise = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+
+  app.use(async (_req, _res, next) => {
+    try {
+      await readyPromise;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
 
   const httpServer = http.createServer(app);
+  httpServer.on('error', (err) => {
+    console.error('HTTP server failed:', err);
+    process.exit(1);
+  });
+
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
   httpServer.on('upgrade', (req, socket, head) => {
@@ -1757,10 +2033,45 @@ async function bootstrap() {
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws);
-    });
+    readyPromise
+      .then(() => {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws);
+        });
+      })
+      .catch(() => {
+        socket.destroy();
+      });
   });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Skyforge Bed Wars server listening on http://0.0.0.0:${PORT}`);
+  });
+
+  (async () => {
+    try {
+      if (process.env.NODE_ENV !== 'production') {
+        const vite = await import('vite');
+        const viteServer = await vite.createServer({
+          server: { middlewareMode: true, hmr: false },
+          appType: 'spa',
+        });
+        app.use(viteServer.middlewares);
+      } else {
+        const distDir = path.resolve(__dirname, 'dist');
+        app.use(express.static(distDir));
+        app.get('*', (_req, res) => {
+          res.sendFile(path.join(distDir, 'index.html'));
+        });
+      }
+      serverReady = true;
+      resolveReady();
+    } catch (err) {
+      rejectReady(err);
+      console.error('Frontend middleware startup failed:', err);
+      process.exit(1);
+    }
+  })();
 
   wss.on('connection', (ws) => {
     const client: ClientSession = {
@@ -1799,7 +2110,10 @@ async function bootstrap() {
         let code = generateRoomCode();
         while (rooms.has(code)) code = generateRoomCode();
         const vis: RoomVisibility = msg.visibility === 'public' ? 'public' : 'private';
-        const room = new RoomInstance(code, vis, Boolean(msg.fillWithBots), client);
+        const mode = sanitizeMode(msg.mode);
+        const mapTheme = sanitizeMapTheme(msg.mapTheme, mode);
+        const fillBots = mode === '1v1' ? false : Boolean(msg.fillWithBots);
+        const room = new RoomInstance(code, vis, mode, mapTheme, fillBots, client);
         rooms.set(code, room);
         room.broadcastRoomState();
         return;
@@ -1816,8 +2130,9 @@ async function bootstrap() {
           send(ws, { type: 'error', message: 'Match already in progress in that room.' });
           return;
         }
-        if (room.members.length >= 4) {
-          send(ws, { type: 'error', message: 'Room is full (4/4 players).' });
+        const maxPlayers = room.maxPlayers();
+        if (room.members.length >= maxPlayers) {
+          send(ws, { type: 'error', message: `Room is full (${maxPlayers}/${maxPlayers} players).` });
           return;
         }
         leaveCurrentRoom(client);
@@ -1840,8 +2155,10 @@ async function bootstrap() {
         client.name = sanitizePlayerName(msg.name);
         client.kit = sanitizeKit(msg.kit);
         client.avatar = sanitizeAvatarConfig(msg.avatar);
+        const mode = sanitizeMode(msg.mode);
+        const mapTheme = sanitizeMapTheme(msg.mapTheme, mode);
         const open = Array.from(rooms.values()).find(
-          (r) => r.visibility === 'public' && !r.inMatch && r.members.length < 4,
+          (r) => r.visibility === 'public' && !r.inMatch && r.mode === mode && r.members.length < r.maxPlayers(),
         );
         if (open) {
           const team = open.pickOpenTeam()!;
@@ -1851,7 +2168,7 @@ async function bootstrap() {
         } else {
           let code = generateRoomCode();
           while (rooms.has(code)) code = generateRoomCode();
-          const room = new RoomInstance(code, 'public', true, client);
+          const room = new RoomInstance(code, 'public', mode, mapTheme, mode !== '1v1', client);
           rooms.set(code, room);
           room.broadcastRoomState();
         }
@@ -1866,11 +2183,29 @@ async function bootstrap() {
       const room = client.roomCode ? rooms.get(client.roomCode) : undefined;
       if (!room) return;
 
+      if (msg.type === 'room:set_mode') {
+        if (room.inMatch || room.hostId !== client.id) return;
+        const nextMode = sanitizeMode(msg.mode);
+        room.setMode(nextMode, msg.mapTheme);
+        room.broadcastRoomState();
+        return;
+      }
+
+      if (msg.type === 'room:set_map') {
+        if (room.inMatch || room.hostId !== client.id) return;
+        room.mapTheme = sanitizeMapTheme(msg.mapTheme, room.mode);
+        room.broadcastRoomState();
+        return;
+      }
+
       if (msg.type === 'room:set_team') {
-        if (room.inMatch || !TEAMS.includes(msg.team)) return;
-        const occupied = room.members.some((m) => m.team === msg.team && m.client.id !== client.id);
-        if (occupied) {
-          send(ws, { type: 'error', message: 'That team slot is already taken.' });
+        const spec = GAME_MODES[room.mode];
+        if (room.inMatch || !spec.activeTeams.includes(msg.team)) return;
+        const countOnTeam = room.members.filter(
+          (m) => m.team === msg.team && m.client.id !== client.id,
+        ).length;
+        if (countOnTeam >= spec.playersPerTeam) {
+          send(ws, { type: 'error', message: 'That team is full.' });
           return;
         }
         const me = room.members.find((m) => m.client.id === client.id);
@@ -1882,7 +2217,7 @@ async function bootstrap() {
       }
 
       if (msg.type === 'room:set_fill_bots') {
-        if (room.inMatch || room.hostId !== client.id) return;
+        if (room.inMatch || room.hostId !== client.id || room.mode === '1v1') return;
         room.fillWithBots = Boolean(msg.fillWithBots);
         room.broadcastRoomState();
         return;
@@ -1907,8 +2242,22 @@ async function bootstrap() {
 
       if (msg.type === 'room:start') {
         if (room.inMatch || room.hostId !== client.id) return;
+        if (room.mode === '1v1') {
+          const occupied = new Set(room.members.map((m) => m.team));
+          if (room.members.length < 2 || occupied.size < 2) {
+            send(ws, {
+              type: 'error',
+              message: '1v1 Duel is players-only (no bots). Share the invite code so your friend can join!',
+            });
+            return;
+          }
+        }
         room.inMatch = true;
-        room.match = new ServerMatch(room, room.members, room.fillWithBots);
+        room.match = new ServerMatch(
+          room,
+          room.members,
+          room.mode === '1v1' ? false : room.fillWithBots,
+        );
         room.match.start();
         room.broadcastRoomState();
         return;
@@ -1922,10 +2271,6 @@ async function bootstrap() {
     ws.on('close', () => {
       leaveCurrentRoom(client);
     });
-  });
-
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Skyforge Bed Wars server running on http://0.0.0.0:${PORT}`);
   });
 }
 
