@@ -1,10 +1,4 @@
 import React, { useEffect } from 'react';
-import {
-  isKitUnlocked,
-  KIT_ACTIVES,
-  KIT_PASSIVES,
-  KIT_STARTERS,
-} from '../game/kits';
 import type { AvatarConfig } from '../game/avatar';
 import { type ControllerStatus, getControllerButtonLabels } from '../game/gamepad';
 import { GAME_MODES, MAP_THEMES } from '../game/map';
@@ -16,28 +10,23 @@ import {
   type RankProfile,
 } from '../game/rank';
 import { formatKeyCode, type GameSettings } from '../game/settings';
-import type { GameMode, KitConfig, MapThemeId } from '../game/types';
+import type { GameMode, MapChoice } from '../game/types';
 import { AvatarMiniBadge } from './AvatarModal';
-import { KitIcon } from './KitIcon';
 import { RankEmblemSvg } from './RankBadge';
 
 interface Props {
-  kits: KitConfig[];
-  selectedKitId: string;
   selectedMode: GameMode;
-  selectedMapTheme: MapThemeId;
-  unlockedKitIds: string[];
+  selectedMapChoice: MapChoice;
   coins: number;
+  gems: number;
   avatar: AvatarConfig;
   settings: GameSettings;
   rankProfile: RankProfile;
   isRanked: boolean;
   controllerStatus: ControllerStatus;
-  onSelectKit: (id: string) => void;
   onSelectMode: (mode: GameMode) => void;
   onSelectRanked: (ranked: boolean) => void;
   onCycleMapTheme: () => void;
-  onUnlockKit: (id: string) => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
   onOpenAvatarModal: () => void;
@@ -69,22 +58,18 @@ const LockIcon: React.FC = () => (
 const MODE_LIST: GameMode[] = ['1v1', 'solo', '2v2', '3v3', '4v4'];
 
 export const TitleScreen: React.FC<Props> = ({
-  kits,
-  selectedKitId,
   selectedMode,
-  selectedMapTheme,
-  unlockedKitIds,
+  selectedMapChoice,
   coins,
+  gems,
   avatar,
   settings,
   rankProfile,
   isRanked,
   controllerStatus,
-  onSelectKit,
   onSelectMode,
   onSelectRanked,
   onCycleMapTheme,
-  onUnlockKit,
   onToggleMute,
   onToggleMusic,
   onOpenAvatarModal,
@@ -98,15 +83,15 @@ export const TitleScreen: React.FC<Props> = ({
   settingsOpen,
   rankOpen,
 }) => {
+  const mapDisplay =
+    selectedMapChoice === 'random'
+      ? { name: 'Random', accentHex: '#38bdf8' }
+      : MAP_THEMES[selectedMapChoice];
   const rank = getRankFromPoints(rankProfile.points);
   const rankedUnlocked = isRankedUnlocked(rankProfile);
   const winsRemaining = getRankedWinsRemaining(rankProfile);
   const effectiveRanked = isRanked && rankedUnlocked;
   const rankUnlockPct = Math.min(100, Math.round((rankProfile.wins / RANKED_REQUIRED_WINS) * 100));
-  const selectedKit = kits.find((k) => k.id === selectedKitId) ?? kits[0];
-  const selectedUnlocked = isKitUnlocked(selectedKit, unlockedKitIds);
-  const selectedPrice = selectedKit.price ?? 0;
-  const canAffordSelected = coins >= selectedPrice;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -118,14 +103,12 @@ export const TitleScreen: React.FC<Props> = ({
       }
       if (e.code === 'Enter' || (!onClose && e.code === 'Space')) {
         e.preventDefault();
-        if (selectedUnlocked) {
-          onStartMatch();
-        }
+        onStartMatch();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [avatarOpen, onlineOpen, settingsOpen, rankOpen, selectedUnlocked, onStartMatch, onClose]);
+  }, [avatarOpen, onlineOpen, settingsOpen, rankOpen, onStartMatch, onClose]);
 
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between pointer-events-none">
@@ -155,8 +138,8 @@ export const TitleScreen: React.FC<Props> = ({
                   Skyforge Bed Wars
                 </h1>
                 <p className="mt-1 text-sm text-slate-300">
-                  <span className="font-semibold" style={{ color: MAP_THEMES[selectedMapTheme].accentHex }}>
-                    {MAP_THEMES[selectedMapTheme].name}
+                  <span className="font-semibold" style={{ color: mapDisplay.accentHex }}>
+                    {mapDisplay.name}
                   </span>{' '}
                   · {GAME_MODES[selectedMode].description} · 5 Min Matches
                 </p>
@@ -275,7 +258,7 @@ export const TitleScreen: React.FC<Props> = ({
                 className="flex items-center gap-2.5 rounded-xl border border-sky-400/50 bg-slate-900/90 px-3.5 py-2 text-xs font-bold text-slate-100 shadow-lg hover:border-sky-300 hover:bg-slate-800 whitespace-nowrap"
               >
                 <AvatarMiniBadge avatar={avatar} size={28} />
-                <span>Customize Avatar</span>
+                <span>Cosmetics Shop</span>
               </button>
               {onClose && (
                 <button
@@ -302,9 +285,9 @@ export const TitleScreen: React.FC<Props> = ({
                 data-cycle-map="true"
                 onClick={onCycleMapTheme}
                 className="flex items-center gap-1.5 text-xs font-bold hover:underline underline-offset-2"
-                style={{ color: MAP_THEMES[selectedMapTheme].accentHex }}
+                style={{ color: mapDisplay.accentHex }}
               >
-                <span>Map: {MAP_THEMES[selectedMapTheme].name}</span>
+                <span>Map: {mapDisplay.name}</span>
                 <span className="text-slate-300">↻ Next Map</span>
               </button>
             </div>
@@ -312,7 +295,14 @@ export const TitleScreen: React.FC<Props> = ({
               {MODE_LIST.map((m) => {
                 const spec = GAME_MODES[m];
                 const active = selectedMode === m;
-                const cardTheme = MAP_THEMES[active ? selectedMapTheme : spec.defaultMap];
+                const cardTheme =
+                  active && selectedMapChoice === 'random'
+                    ? { name: 'Random Arena', accentHex: '#38bdf8' }
+                    : MAP_THEMES[
+                        active && selectedMapChoice !== 'random'
+                          ? selectedMapChoice
+                          : spec.defaultMap
+                      ];
                 return (
                   <button
                     key={m}
@@ -345,122 +335,32 @@ export const TitleScreen: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Kit Selector */}
-          <div className="mt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-              <h2 className="text-sm font-semibold text-slate-200">
-                Select & Unlock Combat Kits
-              </h2>
-              <div
-                className="flex items-center gap-1.5 rounded-lg border border-yellow-500/40 bg-slate-950/90 px-3 py-1.5 font-mono-num text-xs font-bold text-yellow-300"
-                aria-label="Bed Wars Coins Balance"
-              >
-                <CoinIcon size={14} />
-                <span>{coins} Coins</span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {kits.map((kit) => {
-                const active = kit.id === selectedKit.id;
-                const unlocked = isKitUnlocked(kit, unlockedKitIds);
-                const price = kit.price ?? 0;
-                return (
-                  <div
-                    key={kit.id}
-                    className={`relative rounded-xl border transition-colors ${
-                      active
-                        ? unlocked
-                          ? 'border-amber-400 bg-slate-800/95'
-                          : 'border-sky-400 bg-slate-800/90'
-                        : unlocked
-                          ? 'border-slate-700/80 bg-slate-900/85 hover:border-slate-500'
-                          : 'border-slate-800 bg-slate-950/85 opacity-85 hover:border-slate-600'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectKit(kit.id)}
-                      className="w-full p-3 text-left"
-                    >
-                      <div className="flex items-center justify-between gap-1 mb-1.5">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                            style={{
-                              backgroundColor: 'rgba(15, 23, 42, 0.9)',
-                              border: `1px solid ${kit.accentColor}`,
-                            }}
-                          >
-                            <KitIcon iconKey={kit.iconKey} color={kit.accentColor} size={15} />
-                          </span>
-                          <span className="truncate text-sm font-bold text-white">
-                            {kit.name}
-                          </span>
-                        </div>
-                        {unlocked ? (
-                          <span className="shrink-0 font-mono-num text-[10px] font-bold text-emerald-400">
-                            {price === 0 && !kit.isCustom ? 'FREE' : 'OWNED'}
-                          </span>
-                        ) : (
-                          <span className="flex shrink-0 items-center gap-1 font-mono-num text-[11px] font-bold text-yellow-300">
-                            <LockIcon />
-                            {price}
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate text-[11px] text-slate-300">
-                        {KIT_PASSIVES[kit.passive].name}
-                      </div>
-                      <div className="truncate text-[10px] text-slate-400">
-                        {KIT_STARTERS[kit.starter].description}
-                      </div>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Selected Kit Breakdown + Unlock Action */}
-            <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/85 p-3.5 text-xs text-slate-300">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div>
-                    <strong className="text-white">Passive Buff:</strong>{' '}
-                    {KIT_PASSIVES[selectedKit.passive].name} — {KIT_PASSIVES[selectedKit.passive].description}
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400">
-                    <span>
-                      <strong className="text-amber-300">Active [Q]:</strong>{' '}
-                      {KIT_ACTIVES[selectedKit.active].name} ({KIT_ACTIVES[selectedKit.active].cooldown}s)
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      <strong className="text-sky-300">Starting Items:</strong>{' '}
-                      {KIT_STARTERS[selectedKit.starter].description}
-                    </span>
-                  </div>
+          {/* Fair Play Loadout & Cosmetics Shop */}
+          <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/85 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-sky-300">
+                  Equal Combat Gear
                 </div>
-
-                {!selectedUnlocked && (
-                  <button
-                    type="button"
-                    disabled={!canAffordSelected}
-                    onClick={() => onUnlockKit(selectedKit.id)}
-                    className={`flex shrink-0 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-extrabold transition-colors whitespace-nowrap ${
-                      canAffordSelected
-                        ? 'bg-yellow-400 text-slate-950 hover:bg-yellow-300'
-                        : 'border border-slate-700 bg-slate-900 text-slate-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <CoinIcon size={13} />
-                    <span>
-                      {canAffordSelected
-                        ? `Unlock ${selectedKit.name} · ${selectedPrice} Coins`
-                        : `Need ${selectedPrice - coins} More Coins`}
-                    </span>
-                  </button>
-                )}
+                <p className="mt-0.5 text-xs text-slate-300">
+                  Everyone spawns with a Wood Sword &amp; 8 Team Wool — spend Coins &amp; Gems on Cosmetics!
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="flex items-center gap-1.5 rounded-lg border border-yellow-500/40 bg-slate-900 px-2.5 py-1.5 font-mono-num text-xs font-bold text-yellow-300">
+                  <CoinIcon size={13} />
+                  <span>{coins}c</span>
+                </span>
+                <span className="rounded-lg border border-cyan-500/40 bg-slate-900 px-2.5 py-1.5 font-mono-num text-xs font-bold text-cyan-300">
+                  {gems}g
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenAvatarModal}
+                  className="rounded-lg border border-sky-400/60 bg-sky-500/20 px-3 py-1.5 text-xs font-extrabold text-sky-200 hover:bg-sky-500/30"
+                >
+                  Cosmetics Shop
+                </button>
               </div>
             </div>
           </div>
@@ -518,69 +418,29 @@ export const TitleScreen: React.FC<Props> = ({
 
           {/* Primary Play CTA */}
           <div className="mt-3 flex flex-wrap items-center gap-3">
-            {selectedUnlocked ? (
-              <>
-                <button
-                  type="button"
-                  data-start="true"
-                  onClick={onStartMatch}
-                  className={`rounded-xl px-7 py-3.5 font-display text-lg font-extrabold shadow-lg active:scale-[0.99] transition-transform whitespace-nowrap ${
-                    effectiveRanked
-                      ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
-                      : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                  }`}
-                >
-                  {effectiveRanked ? 'Start Ranked Match' : 'Start Match'}
-                </button>
-                <button
-                  type="button"
-                  data-open-online="true"
-                  onClick={onOpenOnlineModal}
-                  className="rounded-xl border border-sky-400/70 bg-sky-500/20 px-6 py-3.5 font-display text-lg font-extrabold text-sky-200 shadow-lg hover:bg-sky-500/30 active:scale-[0.99] transition-transform whitespace-nowrap"
-                >
-                  Play Online
-                </button>
-                <span className="text-xs text-slate-400">
-                  {effectiveRanked ? 'Ranked' : 'Casual'} · {GAME_MODES[selectedMode].shortLabel} · Kit:{' '}
-                  <strong className="text-slate-200">{selectedKit.name}</strong>
-                </span>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={!canAffordSelected}
-                  onClick={() => onUnlockKit(selectedKit.id)}
-                  className={`flex items-center gap-2 rounded-xl px-7 py-3.5 font-display text-lg font-extrabold shadow-lg transition-colors whitespace-nowrap ${
-                    canAffordSelected
-                      ? 'bg-yellow-400 text-slate-950 hover:bg-yellow-300'
-                      : 'border border-slate-700 bg-slate-900 text-slate-500 cursor-not-allowed'
-                  }`}
-                >
-                  <CoinIcon size={18} />
-                  <span>
-                    {canAffordSelected
-                      ? `Buy ${selectedKit.name} (${selectedPrice} Coins)`
-                      : `${selectedKit.name} Locked (${selectedPrice} Coins)`}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  data-open-online="true"
-                  onClick={onOpenOnlineModal}
-                  className="rounded-xl border border-sky-400/70 bg-sky-500/20 px-5 py-3.5 font-display text-base font-extrabold text-sky-200 shadow-lg hover:bg-sky-500/30 whitespace-nowrap"
-                >
-                  Play Online
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectKit('warrior')}
-                  className="text-xs font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2"
-                >
-                  Equip Free Warrior Kit Instead
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              data-start="true"
+              onClick={onStartMatch}
+              className={`rounded-xl px-7 py-3.5 font-display text-lg font-extrabold shadow-lg active:scale-[0.99] transition-transform whitespace-nowrap ${
+                effectiveRanked
+                  ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                  : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+              }`}
+            >
+              {effectiveRanked ? 'Start Ranked Match' : 'Start Match'}
+            </button>
+            <button
+              type="button"
+              data-open-online="true"
+              onClick={onOpenOnlineModal}
+              className="rounded-xl border border-sky-400/70 bg-sky-500/20 px-6 py-3.5 font-display text-lg font-extrabold text-sky-200 shadow-lg hover:bg-sky-500/30 active:scale-[0.99] transition-transform whitespace-nowrap"
+            >
+              Play Online
+            </button>
+            <span className="text-xs text-slate-400">
+              {effectiveRanked ? 'Ranked' : 'Casual'} · {GAME_MODES[selectedMode].shortLabel} · Equal Gear
+            </span>
           </div>
         </div>
       </div>
@@ -606,7 +466,6 @@ export const TitleScreen: React.FC<Props> = ({
             {formatKeyCode(settings.keybinds.sneak)} Sneak · Hold {formatKeyCode(settings.keybinds.jump)} Spam-Jump · Click Attack/Mine ·
             Spam/Hold Right-Click or {formatKeyCode(settings.keybinds.altUse)} Fast-Build · 1-9 Hotbar ·{' '}
             {formatKeyCode(settings.keybinds.inventory)} Inventory · Right-Click Shopkeeper at Base ·{' '}
-            {formatKeyCode(settings.keybinds.ability)} Kit Skill ·{' '}
             {formatKeyCode(settings.keybinds.camera)} Camera · Esc Pause · PlayStation &amp; Xbox Controllers Supported
           </p>
         )}

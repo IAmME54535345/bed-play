@@ -1,5 +1,11 @@
 import React from 'react';
 import {
+  getSeasonLevelProgress,
+  type MatchXpBreakdown,
+  type SeasonLevelProfile,
+  type SeasonXpGrantResult,
+} from '../game/levels';
+import {
   getRankedWinsRemaining,
   isRankedUnlocked,
   RANKED_REQUIRED_WINS,
@@ -8,12 +14,16 @@ import {
 } from '../game/rank';
 import { MATCH_DURATION_SECONDS } from '../game/rules';
 import type { CoinRewardBreakdown, HudSnapshot } from '../game/types';
-import { RankEmblemSvg } from './RankBadge';
+import { RankEmblemSvg, SeasonLevelBadge } from './RankBadge';
 
 interface Props {
   hud: HudSnapshot;
   coins: number;
+  gems: number;
   reward: CoinRewardBreakdown | null;
+  xpResult: SeasonXpGrantResult | null;
+  xpBreakdown: MatchXpBreakdown | null;
+  seasonProfile: SeasonLevelProfile;
   rankResult: RankMatchResult | null;
   rankProfile: RankProfile;
   isRanked: boolean;
@@ -24,7 +34,11 @@ interface Props {
 export const GameOverModal: React.FC<Props> = ({
   hud,
   coins,
+  gems,
   reward,
+  xpResult,
+  xpBreakdown,
+  seasonProfile,
   rankResult,
   rankProfile,
   isRanked,
@@ -38,6 +52,7 @@ export const GameOverModal: React.FC<Props> = ({
   const rankedUnlocked = isRankedUnlocked(rankProfile);
   const winsRemaining = getRankedWinsRemaining(rankProfile);
   const unlockPct = Math.min(100, Math.round((rankProfile.wins / RANKED_REQUIRED_WINS) * 100));
+  const seasonProgress = xpResult ? xpResult.newProgress : getSeasonLevelProgress(seasonProfile.xp);
 
   return (
     <div
@@ -57,7 +72,7 @@ export const GameOverModal: React.FC<Props> = ({
           {isVictory ? 'Victory! Skyforge Claimed' : 'Bed & Team Eliminated'}
         </h2>
         <p className="mt-1 text-sm text-slate-300">
-          Kit: {hud.kitName} · Match Time {mins}:{secs}
+          Map: {hud.mapName} · Match Time {mins}:{secs}
         </p>
 
         {isRanked && rankResult ? (
@@ -149,26 +164,91 @@ export const GameOverModal: React.FC<Props> = ({
 
         {reward && (
           <div className="mt-3 rounded-lg border border-yellow-500/40 bg-slate-950 p-3 text-left">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-yellow-300">
-                Coins Earned
+                Match Rewards
               </span>
-              <span className="font-mono-num text-base font-extrabold text-yellow-300">
-                +{reward.total} Coins
-              </span>
+              <div className="flex items-center gap-3 font-mono-num text-sm font-extrabold">
+                <span className="text-yellow-300">+{reward.total} Coins</span>
+                <span className="text-cyan-300">+{reward.gemsEarned} Gems</span>
+              </div>
             </div>
             <div className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-0.5 text-[11px] text-slate-400">
-              <span>Match Bonus: +{reward.participationCoins}</span>
-              <span>Victory Bonus: +{reward.victoryCoins}</span>
-              <span>Kills: +{reward.killsCoins}</span>
-              <span>Final Kills: +{reward.finalKillsCoins}</span>
-              <span>Beds Broken: +{reward.bedsCoins}</span>
+              <span>Match Bonus: +{reward.participationCoins}c</span>
+              <span>Victory Bonus: +{reward.victoryCoins}c</span>
+              <span>Kills: +{reward.killsCoins}c</span>
+              <span>Final Kills: +{reward.finalKillsCoins}c</span>
+              <span>Beds Broken: +{reward.bedsCoins}c</span>
               <span className="font-mono-num font-bold text-slate-200">
-                Total: {coins} Coins
+                Vault: {coins}c · {gems}g
               </span>
             </div>
           </div>
         )}
+
+        {/* Fortnite-Style Season XP Card */}
+        <div
+          data-gameover-xp="true"
+          className="mt-3 rounded-xl border bg-slate-950 p-3 text-left"
+          style={{ borderColor: `${seasonProgress.band.accentHex}70` }}
+        >
+          <div className="flex items-center gap-3">
+            <SeasonLevelBadge level={seasonProgress.level} size={42} />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="font-display text-sm font-extrabold"
+                    style={{ color: seasonProgress.band.trimHex }}
+                  >
+                    {xpResult && xpResult.levelsGained > 0
+                      ? `LVL ${xpResult.previousProgress.level} → LVL ${seasonProgress.level}`
+                      : `Season LVL ${seasonProgress.level}`}
+                  </span>
+                  {xpResult && xpResult.levelsGained > 0 && (
+                    <span className="rounded bg-emerald-400 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-slate-950">
+                      Level Up!
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono-num text-xs font-extrabold text-sky-300">
+                  +{xpResult?.xpAdded ?? xpBreakdown?.totalXp ?? 0} XP
+                </span>
+              </div>
+
+              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full border border-slate-800 bg-slate-900">
+                <div
+                  className="h-full transition-all duration-300"
+                  style={{
+                    width: `${seasonProgress.percent}%`,
+                    backgroundColor: seasonProgress.band.accentHex,
+                  }}
+                />
+              </div>
+
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                <span>
+                  {seasonProgress.xpIntoLevel} / {seasonProgress.xpForNextLevel} XP ({seasonProgress.band.label})
+                </span>
+                {xpBreakdown && (
+                  <span className="font-mono-num">
+                    Match +{xpBreakdown.participationXp} · Win +{xpBreakdown.victoryXp} · Combat +{xpBreakdown.killsXp + xpBreakdown.finalKillsXp + xpBreakdown.bedsXp}
+                  </span>
+                )}
+              </div>
+
+              {xpResult && xpResult.levelsGained > 0 && (
+                <div className="mt-1.5 rounded bg-emerald-950/50 px-2 py-1 text-[10px] font-bold text-emerald-300">
+                  Level Up Bonus: +{xpResult.coinsAwarded}c · +{xpResult.gemsAwarded}g
+                  {xpResult.crateTicketsAwarded > 0 ? ` · +${xpResult.crateTicketsAwarded} Crate Ticket` : ''}
+                  {xpResult.unlockedMilestones.length > 0
+                    ? ` (${xpResult.unlockedMilestones.map((m) => m.name).join(', ')})`
+                    : ''}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
 
         <div className="mt-4 grid grid-cols-2 gap-2.5 text-left">
           <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">

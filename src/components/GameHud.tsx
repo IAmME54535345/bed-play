@@ -19,7 +19,6 @@ interface Props {
   muted: boolean;
   musicEnabled: boolean;
   onSelectSlot: (idx: number) => void;
-  onTriggerAbility: () => void;
   onOpenShop: (mode: 'items' | 'upgrades' | 'inventory' | 'settings') => void;
   onOpenAdmin?: () => void;
   onToggleCamera: () => void;
@@ -76,7 +75,6 @@ export const GameHud: React.FC<Props> = React.memo(({
   muted,
   musicEnabled,
   onSelectSlot,
-  onTriggerAbility,
   onOpenShop,
   onOpenAdmin,
   onToggleCamera,
@@ -88,7 +86,6 @@ export const GameHud: React.FC<Props> = React.memo(({
   const rank = getRankFromPoints(rankProfile.points);
   const camKey = formatKeyCode(settings.keybinds.camera);
   const invKey = formatKeyCode(settings.keybinds.inventory);
-  const skillKey = formatKeyCode(settings.keybinds.ability);
   const muteKey = formatKeyCode(settings.keybinds.mute);
   const myTeam = hud.teams.find((t) => t.id === hud.localTeam) ?? hud.teams[0];
   const eventMins = String(Math.floor(hud.nextEventIn / 60)).padStart(2, '0');
@@ -96,12 +93,6 @@ export const GameHud: React.FC<Props> = React.memo(({
   const timeLeft = Math.max(0, MATCH_DURATION_SECONDS - hud.matchTime);
   const leftMins = String(Math.floor(timeLeft / 60)).padStart(2, '0');
   const leftSecs = String(timeLeft % 60).padStart(2, '0');
-
-  const skillReady = hud.kitCooldown <= 0;
-  const skillProgress =
-    hud.kitMaxCooldown > 0
-      ? Math.max(0, Math.min(1, 1 - hud.kitCooldown / hud.kitMaxCooldown))
-      : 1;
 
   const armorPoints = ARMOR_POINTS[hud.armorTier];
   const absorptionHearts = Math.ceil(hud.shieldHp / 10);
@@ -445,7 +436,7 @@ export const GameHud: React.FC<Props> = React.memo(({
           </div>
           <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
             <span>Dia {toRoman(hud.diamondTier)} · Em {toRoman(hud.emeraldTier)}</span>
-            <span className="text-amber-300">{hud.kitName}</span>
+            <span className="text-sky-300">Equal Gear</span>
           </div>
           <div className="mt-1 flex items-center justify-between text-[10px]">
             {isRanked ? (
@@ -612,46 +603,12 @@ export const GameHud: React.FC<Props> = React.memo(({
                 +REGEN
               </span>
             )}
-            {hud.rageStacks > 0 && (
-              <span className="rounded bg-rose-500/85 px-1.5 py-0.5 text-white">
-                RAGE x{hud.rageStacks}
-              </span>
-            )}
             {myTeam.traps.length > 0 && (
               <span className="rounded border border-sky-400/50 bg-slate-900/90 px-1.5 py-0.5 text-sky-300">
                 Traps {myTeam.traps.length}/3
               </span>
             )}
           </div>
-        </div>
-
-        {/* Minecraft XP Bar -> Kit [Q] Active Cooldown */}
-        <div className="pointer-events-auto flex w-[430px] max-w-[95vw] items-center gap-2 px-1">
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onTriggerAbility();
-            }}
-            aria-label={`Activate ${hud.kitName} skill ${skillKey}`}
-            className="relative h-2.5 flex-1 overflow-hidden rounded-full border border-slate-950 bg-slate-900"
-          >
-            <div
-              className="h-full transition-all duration-100"
-              style={{
-                width: `${Math.round(skillProgress * 100)}%`,
-                backgroundColor: skillReady ? '#84cc16' : '#f59e0b',
-              }}
-            />
-          </button>
-          <span
-            className={`font-mono-num text-[11px] font-bold hud-text-stroke ${
-              skillReady ? 'text-lime-400' : 'text-amber-300'
-            }`}
-          >
-            [{skillKey}] {skillReady ? 'READY' : `${hud.kitCooldown.toFixed(1)}s`}
-          </span>
         </div>
 
         {/* 9-Slot Minecraft Hotbar */}

@@ -8,14 +8,21 @@ import {
   PRIVILEGE_ROLES,
   type PrivilegeRole,
 } from '../game/admin';
+import type { LobbyPlayerState } from '../game/netProtocol';
 import type { HudSnapshot } from '../game/types';
 
 interface Props {
   hud: HudSnapshot;
   role: PrivilegeRole;
+  isOwner: boolean;
+  lobbyPlayers: LobbyPlayerState[];
+  lobbySelfId: string | null;
   bannedPlayers: BannedPlayerRecord[];
   ownerRankedOverride: boolean;
   onChangeRole: (role: PrivilegeRole) => void;
+  onPromotePlayer: (targetId: string, nextRole: 'admin' | 'builder' | 'player') => void;
+  onKickLobbyPlayer: (targetId: string) => void;
+  onBanLobbyPlayer: (lp: LobbyPlayerState, reason: string) => void;
   onBanPlayer: (name: string, reason: string) => void;
   onUnbanPlayer: (name: string) => void;
   onKickActor: (actorId: string) => void;
@@ -27,6 +34,7 @@ interface Props {
   onToggleFrozenBots: () => void;
   onToggleOwnerRankedOverride: () => void;
   onGrantOwnerCoins: () => void;
+  onGrantOwnerGems: () => void;
   onGrantMatchGear: () => void;
   onBreakEnemyBeds: () => void;
   onForceVictory: () => void;
@@ -37,9 +45,15 @@ interface Props {
 export const AdminPanelModal: React.FC<Props> = ({
   hud,
   role,
+  isOwner,
+  lobbyPlayers,
+  lobbySelfId,
   bannedPlayers,
   ownerRankedOverride,
   onChangeRole,
+  onPromotePlayer,
+  onKickLobbyPlayer,
+  onBanLobbyPlayer,
   onBanPlayer,
   onUnbanPlayer,
   onKickActor,
@@ -51,6 +65,7 @@ export const AdminPanelModal: React.FC<Props> = ({
   onToggleFrozenBots,
   onToggleOwnerRankedOverride,
   onGrantOwnerCoins,
+  onGrantOwnerGems,
   onGrantMatchGear,
   onBreakEnemyBeds,
   onForceVictory,
@@ -64,7 +79,7 @@ export const AdminPanelModal: React.FC<Props> = ({
 
   const canBuild = canRoleBuildLobby(role);
   const canBan = canRoleAdminBan(role);
-  const canManage = canRoleManageServer(role);
+  const canManage = isOwner && canRoleManageServer(role);
   const roleMeta = PRIVILEGE_ROLES[role];
   const roster = hud.roster ?? [];
   const editsCount = hud.castleEditsCount ?? 0;
@@ -140,53 +155,55 @@ export const AdminPanelModal: React.FC<Props> = ({
         <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto p-5 lg:grid-cols-2">
           {/* Left Column: Role Modes + Castle Builder + Owner Overrides */}
           <div className="flex flex-col gap-4">
-            {/* Role Mode Selector */}
-            <section className="rounded-xl border border-slate-800 bg-slate-950/75 p-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-display text-sm font-extrabold uppercase tracking-wider text-amber-300">
-                  Privilege Mode
-                </h3>
-                <span className="text-[11px] text-slate-400">Saved automatically</span>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                {PRIVILEGE_ROLE_ORDER.map((rId) => {
-                  const meta = PRIVILEGE_ROLES[rId];
-                  const active = rId === role;
-                  return (
-                    <button
-                      key={rId}
-                      type="button"
-                      data-role-btn={rId}
-                      onClick={() => onChangeRole(rId)}
-                      className={`rounded-lg border p-2.5 text-left transition-colors ${
-                        active
-                          ? 'border-amber-400 bg-slate-800 text-white'
-                          : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-600'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-display text-sm font-extrabold">{meta.label}</span>
-                        <span
-                          className="rounded px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-slate-950"
-                          style={{ backgroundColor: meta.badgeColor }}
-                        >
-                          {meta.shortTag}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] leading-snug text-slate-400">
-                        {meta.canBuildLobby && meta.canAdminBan
-                          ? 'Build + Ban + All Powers'
-                          : meta.canAdminBan
-                            ? 'Ban / Kick / Match Mod'
-                            : meta.canBuildLobby
-                              ? 'Build & Edit Castle'
-                              : 'Standard Player Mode'}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+            {/* Role Mode Selector (Owner Only) */}
+            {isOwner && (
+              <section className="rounded-xl border border-slate-800 bg-slate-950/75 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-extrabold uppercase tracking-wider text-amber-300">
+                    Owner Privilege Mode
+                  </h3>
+                  <span className="text-[11px] text-slate-400">Owner preview switch</span>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {PRIVILEGE_ROLE_ORDER.map((rId) => {
+                    const meta = PRIVILEGE_ROLES[rId];
+                    const active = rId === role;
+                    return (
+                      <button
+                        key={rId}
+                        type="button"
+                        data-role-btn={rId}
+                        onClick={() => onChangeRole(rId)}
+                        className={`rounded-lg border p-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-slate-800 text-white'
+                            : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-display text-sm font-extrabold">{meta.label}</span>
+                          <span
+                            className="rounded px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-slate-950"
+                            style={{ backgroundColor: meta.badgeColor }}
+                          >
+                            {meta.shortTag}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-slate-400">
+                          {meta.canBuildLobby && meta.canAdminBan
+                            ? 'Build + Ban + Promote'
+                            : meta.canAdminBan
+                              ? 'Ban / Kick / Match Mod'
+                              : meta.canBuildLobby
+                                ? 'Build & Edit Castle'
+                                : 'Standard Player Mode'}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {/* Castle Building Controls */}
             <section className="rounded-xl border border-slate-800 bg-slate-950/75 p-4">
@@ -203,8 +220,9 @@ export const AdminPanelModal: React.FC<Props> = ({
               </div>
               {!canBuild ? (
                 <p className="mt-2 rounded-lg border border-slate-800 bg-slate-900/80 p-3 text-xs text-slate-400">
-                  Switch mode to <strong className="text-amber-300">Owner</strong> or{' '}
-                  <strong className="text-emerald-300">Builder</strong> to place, break, and save blocks inside the Castle Lobby.
+                  {isOwner
+                    ? 'Switch to Owner or Builder mode to place, break, and save blocks inside the Castle Lobby.'
+                    : 'Only the Owner or promoted Builders can edit blocks inside the Castle Lobby.'}
                 </p>
               ) : (
                 <div className="mt-3 space-y-2.5">
@@ -269,8 +287,8 @@ export const AdminPanelModal: React.FC<Props> = ({
               </h3>
               {!canBan ? (
                 <p className="mt-2 rounded-lg border border-slate-800 bg-slate-900/80 p-3 text-xs text-slate-400">
-                  Switch mode to <strong className="text-amber-300">Owner</strong> or{' '}
-                  <strong className="text-rose-400">Admin</strong> to broadcast alerts and moderate matches.
+                  Only the <strong className="text-amber-300">Owner</strong> and promoted{' '}
+                  <strong className="text-rose-400">Admins</strong> can broadcast alerts and moderate matches.
                 </p>
               ) : (
                 <div className="mt-3 space-y-3">
@@ -341,6 +359,14 @@ export const AdminPanelModal: React.FC<Props> = ({
                         >
                           +500 Coins
                         </button>
+                        <button
+                          type="button"
+                          data-owner-gems="true"
+                          onClick={onGrantOwnerGems}
+                          className="rounded-lg border border-cyan-500/60 bg-cyan-500/20 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/30"
+                        >
+                          +100 Gems
+                        </button>
                       </>
                     )}
                   </div>
@@ -385,8 +411,8 @@ export const AdminPanelModal: React.FC<Props> = ({
               </h3>
               {!canBan ? (
                 <p className="mt-2 rounded-lg border border-slate-800 bg-slate-900/80 p-3 text-xs text-slate-400">
-                  Only <strong className="text-amber-300">Owner</strong> and{' '}
-                  <strong className="text-rose-400">Admin</strong> modes can ban, unban, kick, or slay players.
+                  Only the <strong className="text-amber-300">Owner</strong> and promoted{' '}
+                  <strong className="text-rose-400">Admins</strong> can view player emails, promote roles, or ban players.
                 </p>
               ) : (
                 <>
@@ -422,75 +448,194 @@ export const AdminPanelModal: React.FC<Props> = ({
                     />
                   </form>
 
-                  {/* Live Session Roster */}
+                  {/* Online Connected Players (User & Email + Promotions) */}
                   <div className="mt-4">
-                    <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      <span>Active Session Players ({roster.length})</span>
-                      <span>HP · Actions</span>
+                    <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                      <span>Connected Players ({lobbyPlayers.length})</span>
+                      <span>User · Email · Role</span>
                     </div>
-                    <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
-                      {roster.map((actor) => (
-                        <div
-                          key={actor.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 truncate font-bold text-white">
-                              <span>{actor.name}</span>
-                              {actor.isPlayer && (
-                                <span className="rounded bg-amber-500/20 px-1.5 py-0.2 text-[10px] text-amber-300">
-                                  YOU
-                                </span>
-                              )}
-                              {actor.isBot && (
-                                <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-400">
-                                  BOT
-                                </span>
-                              )}
-                            </div>
-                            <div className="font-mono-num text-[10px] text-slate-400">
-                              {actor.team.toUpperCase()} · {actor.alive ? `${actor.hp}/${actor.maxHp} HP` : 'ELIMINATED'}
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onHealActor(actor.id)}
-                              className="rounded border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                    {lobbyPlayers.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-slate-800 bg-slate-900/60 p-3 text-center text-xs text-slate-400">
+                        No online lobby players connected yet.
+                      </div>
+                    ) : (
+                      <div
+                        data-admin-lobby-players="true"
+                        className="max-h-48 space-y-1.5 overflow-y-auto pr-1"
+                      >
+                        {lobbyPlayers.map((lp) => {
+                          const lpRole = PRIVILEGE_ROLES[lp.role] ?? PRIVILEGE_ROLES.player;
+                          const isSelf = lp.id === lobbySelfId;
+                          const isTargetOwner = lp.role === 'owner';
+                          return (
+                            <div
+                              key={lp.id}
+                              data-admin-lobby-player={lp.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2 text-xs"
                             >
-                              Heal
-                            </button>
-                            {!actor.isPlayer && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => onSlayActor(actor.id)}
-                                  className="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-amber-500/25"
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 font-bold text-white">
+                                  <span
+                                    className="rounded px-1.5 py-0.5 font-mono-num text-[9px] font-extrabold text-slate-950"
+                                    style={{ backgroundColor: lpRole.badgeColor }}
+                                  >
+                                    {lpRole.shortTag}
+                                  </span>
+                                  <span className="truncate">{lp.name}</span>
+                                  {isSelf && (
+                                    <span className="rounded bg-amber-500/20 px-1.5 py-0.2 text-[10px] text-amber-300">
+                                      YOU
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  data-admin-player-email={lp.id}
+                                  className="mt-0.5 truncate font-mono-num text-[11px] text-sky-300"
                                 >
-                                  Slay
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onKickActor(actor.id)}
-                                  className="rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-200 hover:bg-slate-700"
-                                >
-                                  Kick
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onBanPlayer(actor.name, 'Banned from match')}
-                                  className="rounded border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300 hover:bg-rose-500/30"
-                                >
-                                  Ban
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                                  {lp.email || 'Guest (Not signed in)'}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1">
+                                {isOwner && !isSelf && !isTargetOwner && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      data-promote-admin={lp.id}
+                                      onClick={() => onPromotePlayer(lp.id, 'admin')}
+                                      className={`rounded border px-2 py-0.5 text-[10px] font-bold ${
+                                        lp.role === 'admin'
+                                          ? 'border-rose-400 bg-rose-500 text-slate-950'
+                                          : 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                                      }`}
+                                    >
+                                      Admin
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-promote-builder={lp.id}
+                                      onClick={() => onPromotePlayer(lp.id, 'builder')}
+                                      className={`rounded border px-2 py-0.5 text-[10px] font-bold ${
+                                        lp.role === 'builder'
+                                          ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                                          : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                      }`}
+                                    >
+                                      Builder
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-promote-player={lp.id}
+                                      onClick={() => onPromotePlayer(lp.id, 'player')}
+                                      className={`rounded border px-2 py-0.5 text-[10px] font-bold ${
+                                        lp.role === 'player'
+                                          ? 'border-sky-400 bg-sky-500 text-slate-950'
+                                          : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                      }`}
+                                    >
+                                      Player
+                                    </button>
+                                  </>
+                                )}
+                                {!isSelf && !isTargetOwner && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      data-kick-lobby={lp.id}
+                                      onClick={() => onKickLobbyPlayer(lp.id)}
+                                      className="rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-200 hover:bg-slate-700"
+                                    >
+                                      Kick
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-ban-lobby={lp.id}
+                                      onClick={() => onBanLobbyPlayer(lp, 'Banned by Castle Staff')}
+                                      className="rounded border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300 hover:bg-rose-500/30"
+                                    >
+                                      Ban
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
+
+                  {/* Live Match Session Roster */}
+                  {roster.length > 0 && (
+                    <div className="mt-4">
+                      <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <span>Match Actors ({roster.length})</span>
+                        <span>HP · Actions</span>
+                      </div>
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                        {roster.map((actor) => (
+                          <div
+                            key={actor.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 truncate font-bold text-white">
+                                <span>{actor.name}</span>
+                                {actor.isPlayer && (
+                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.2 text-[10px] text-amber-300">
+                                    YOU
+                                  </span>
+                                )}
+                                {actor.isBot && (
+                                  <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-400">
+                                    BOT
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-mono-num text-[10px] text-slate-400">
+                                {actor.team.toUpperCase()} · {actor.alive ? `${actor.hp}/${actor.maxHp} HP` : 'ELIMINATED'}
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onHealActor(actor.id)}
+                                className="rounded border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                              >
+                                Heal
+                              </button>
+                              {!actor.isPlayer && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onSlayActor(actor.id)}
+                                    className="rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-amber-500/25"
+                                  >
+                                    Slay
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onKickActor(actor.id)}
+                                    className="rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-200 hover:bg-slate-700"
+                                  >
+                                    Kick
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onBanPlayer(actor.name, 'Banned from match')}
+                                    className="rounded border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300 hover:bg-rose-500/30"
+                                  >
+                                    Ban
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </section>
@@ -509,7 +654,7 @@ export const AdminPanelModal: React.FC<Props> = ({
 
               {bannedPlayers.length === 0 ? (
                 <div className="mt-3 rounded-lg border border-dashed border-slate-800 bg-slate-900/60 p-4 text-center text-xs text-slate-400">
-                  No banned players. Banned names are prevented from spawning in matches or joining your lobby.
+                  No banned players. Banned names and emails are prevented from spawning in matches or joining your lobby.
                 </div>
               ) : (
                 <div className="mt-2.5 max-h-48 space-y-1.5 overflow-y-auto pr-1">
@@ -521,6 +666,7 @@ export const AdminPanelModal: React.FC<Props> = ({
                       <div className="min-w-0">
                         <div className="truncate font-bold text-rose-200">{rec.name}</div>
                         <div className="truncate text-[11px] text-slate-400">
+                          {rec.email ? `${rec.email} · ` : ''}
                           {rec.reason} · by {rec.bannedBy}
                         </div>
                       </div>

@@ -2,6 +2,12 @@ import type { BlockKind, HotbarSlot, ItemSlotKind, TeamId } from './types';
 
 export type PrivilegeRole = 'owner' | 'admin' | 'builder' | 'player';
 
+export const OWNER_EMAIL = 'alhareth.sultan@ayatampa.com';
+
+export function isOwnerEmail(email: string | null | undefined): boolean {
+  return String(email ?? '').trim().toLowerCase() === OWNER_EMAIL;
+}
+
 export interface RoleMetadata {
   id: PrivilegeRole;
   label: string;
@@ -73,6 +79,7 @@ export type CastleBuildEdits = Record<string, CastleVoxelEdit>;
 
 export interface BannedPlayerRecord {
   name: string;
+  email?: string | null;
   reason: string;
   bannedAt: number;
   bannedBy: string;
@@ -121,16 +128,16 @@ export function sanitizePrivilegeRole(raw: unknown): PrivilegeRole {
   if (raw === 'owner' || raw === 'admin' || raw === 'builder' || raw === 'player') {
     return raw;
   }
-  return 'owner';
+  return 'player';
 }
 
 export function loadPrivilegeRole(): PrivilegeRole {
   try {
     const raw = window.localStorage.getItem(ROLE_STORAGE_KEY);
-    if (!raw) return 'owner';
+    if (!raw) return 'player';
     return sanitizePrivilegeRole(raw);
   } catch {
-    return 'owner';
+    return 'player';
   }
 }
 
@@ -237,6 +244,22 @@ export function normalizeBanName(name: string): string {
   return String(name || '').trim().slice(0, 24);
 }
 
+export function isPlayerBanned(
+  name: string,
+  email: string | null | undefined,
+  bans: ReadonlyArray<BannedPlayerRecord>,
+): boolean {
+  if (isOwnerEmail(email)) return false;
+  const targetName = normalizeBanName(name).toLowerCase();
+  const targetEmail = String(email ?? '').trim().toLowerCase();
+  return bans.some((b) => {
+    if (targetEmail && b.email && b.email.trim().toLowerCase() === targetEmail) {
+      return true;
+    }
+    return Boolean(targetName && b.name.trim().toLowerCase() === targetName);
+  });
+}
+
 export function isPlayerNameBanned(name: string, bans: ReadonlyArray<BannedPlayerRecord>): boolean {
   const target = normalizeBanName(name).toLowerCase();
   if (!target) return false;
@@ -249,15 +272,22 @@ export function banPlayerInList(
   reason = 'Banned by Castle Staff',
   bannedBy = 'Owner',
   now = Date.now(),
+  email?: string | null,
 ): BannedPlayerRecord[] {
   const cleanName = normalizeBanName(name);
-  if (!cleanName) return [...bans];
+  const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+  if (!cleanName || isOwnerEmail(cleanEmail)) return [...bans];
   const lower = cleanName.toLowerCase();
-  const filtered = bans.filter((b) => b.name.trim().toLowerCase() !== lower);
+  const filtered = bans.filter(
+    (b) =>
+      b.name.trim().toLowerCase() !== lower &&
+      !(cleanEmail && b.email && b.email.trim().toLowerCase() === cleanEmail),
+  );
   const cleanReason = String(reason || 'Banned by Castle Staff').trim().slice(0, 80) || 'Banned by Castle Staff';
   return [
     {
       name: cleanName,
+      email: cleanEmail,
       reason: cleanReason,
       bannedAt: now,
       bannedBy: normalizeBanName(bannedBy) || 'Owner',
@@ -288,6 +318,7 @@ export function loadBannedPlayers(): BannedPlayerRecord[] {
       if (!name) continue;
       out.push({
         name,
+        email: typeof rec.email === 'string' && rec.email.trim() ? rec.email.trim().toLowerCase() : null,
         reason: String(rec.reason || 'Banned by Castle Staff').slice(0, 80),
         bannedAt: typeof rec.bannedAt === 'number' ? rec.bannedAt : Date.now(),
         bannedBy: normalizeBanName(String(rec.bannedBy || 'Owner')) || 'Owner',

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,17 +15,33 @@ try {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
+const SERVER_STATE_FILE = path.join(__dirname, '.data', 'server-state.json');
 
 async function bootstrap() {
   const [
-    { DEFAULT_AVATAR, getMinecraftBotSkin, pickRandomBotName, sanitizeAvatarConfig },
-    { BUILTIN_KITS },
-    { BASE_Y, buildArenaMap, GAME_MODES, inBounds, MAP_THEMES, voxelKey },
     {
+      banPlayerInList,
+      isOwnerEmail,
+      isPlayerBanned,
+      sanitizePrivilegeRole,
+      unbanPlayerInList,
+    },
+    { DEFAULT_AVATAR, getMinecraftBotSkin, pickRandomBotName, sanitizeAvatarConfig },
+    { STANDARD_KIT },
+    { BASE_Y, buildArenaMap, GAME_MODES, inBounds, MAP_THEMES, resolveMapTheme, voxelKey },
+    {
+      extractRoomCodeInput,
       generateRoomCode,
-      normalizeRoomCode,
       sanitizeChatText,
+      sanitizeLobbyNumber,
       sanitizePlayerName,
+    },
+    {
+      createOwnerSecretCode,
+      mergePromoCodeLists,
+      PROMO_CODES,
+      sanitizePromoCodeKey,
+      sanitizePromoCodeList,
     },
     {
       applyDamageToActor,
@@ -35,7 +52,6 @@ async function bootstrap() {
       computeMeleeDamage,
       createActorFromKit,
       destroyBed,
-      getKitCooldown,
       getMatchProgression,
       getTeamSpawnOffset,
       handleActorDeath,
@@ -50,16 +66,23 @@ async function bootstrap() {
     },
     { addHotbarItem, purchaseShopItem, purchaseTeamTrap, purchaseTeamUpgrade, SHOP_ITEMS },
   ] = await Promise.all([
+    import('./src/game/admin'),
     import('./src/game/avatar'),
     import('./src/game/kits'),
     import('./src/game/map'),
     import('./src/game/netProtocol'),
+    import('./src/game/rewards'),
     import('./src/game/rules'),
     import('./src/game/shop'),
   ]);
 
+  type BannedPlayerRecord = import('./src/game/admin').BannedPlayerRecord;
+  type PrivilegeRole = import('./src/game/admin').PrivilegeRole;
   type AvatarConfig = import('./src/game/avatar').AvatarConfig;
+  type PromoCodeDef = import('./src/game/rewards').PromoCodeDef;
   type ClientToServerMsg = import('./src/game/netProtocol').ClientToServerMsg;
+  type LobbyPlayerState = import('./src/game/netProtocol').LobbyPlayerState;
+  type LobbyPoseInput = import('./src/game/netProtocol').LobbyPoseInput;
   type NetActorState = import('./src/game/netProtocol').NetActorState;
   type RoomChatMessage = import('./src/game/netProtocol').RoomChatMessage;
   type RoomMemberInfo = import('./src/game/netProtocol').RoomMemberInfo;
@@ -71,6 +94,7 @@ async function bootstrap() {
   type GameMode = import('./src/game/types').GameMode;
   type GeneratorNode = import('./src/game/types').GeneratorNode;
   type KitConfig = import('./src/game/types').KitConfig;
+  type MapChoice = import('./src/game/types').MapChoice;
   type MapThemeId = import('./src/game/types').MapThemeId;
   type Projectile = import('./src/game/types').Projectile;
   type ResourceDrop = import('./src/game/types').ResourceDrop;
@@ -83,72 +107,60 @@ async function bootstrap() {
     return raw === '1v1' || raw === '2v2' || raw === '3v3' || raw === '4v4' ? raw : 'solo';
   }
 
-  function sanitizeMapTheme(raw: unknown, mode: GameMode): MapThemeId {
+  function sanitizeMapChoice(raw: unknown): MapChoice {
+    if (raw === 'random') return 'random';
     if (typeof raw === 'string' && raw in MAP_THEMES) {
       return raw as MapThemeId;
     }
-    return GAME_MODES[mode].defaultMap;
+    return 'random';
   }
 
-  function sanitizeKit(raw: unknown): KitConfig {
-    const fallback = BUILTIN_KITS[0];
-    if (!raw || typeof raw !== 'object') return fallback;
-    const obj = raw as Partial<KitConfig>;
-    const byId = typeof obj.id === 'string' ? BUILTIN_KITS.find((k) => k.id === obj.id) : undefined;
-    if (byId) return byId;
-    const validPassives = new Set([
-      'rage_blade',
-      'bulk_builder',
-      'eagle_eye',
-      'ember_ward',
-      'shadow_step',
-      'forge_overclock',
-      'vampiric_strikes',
-    ]);
-    const validActives = new Set([
-      'leap_slam',
-      'instant_bridge',
-      'arrow_volley',
-      'fireball_volley',
-      'blink_step',
-      'healing_totem',
-      'shockwave_push',
-    ]);
-    const validStarters = new Set([
-      'iron_blade',
-      'builder_pack',
-      'archer_pack',
-      'pyro_pack',
-      'pearl_pack',
-      'chain_pack',
-    ]);
+  function sanitizeLobbyPose(raw: unknown): LobbyPoseInput {
+    const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<LobbyPoseInput>;
     return {
-      id: typeof obj.id === 'string' ? obj.id.slice(0, 32) : fallback.id,
-      name: sanitizePlayerName(String(obj.name || fallback.name)),
-      tagline: String(obj.tagline || fallback.tagline).slice(0, 64),
-      accentColor: /^#[0-9a-fA-F]{6}$/.test(String(obj.accentColor))
-        ? String(obj.accentColor)
-        : fallback.accentColor,
-      iconKey: fallback.iconKey,
-      passive: validPassives.has(String(obj.passive))
-        ? (obj.passive as KitConfig['passive'])
-        : fallback.passive,
-      active: validActives.has(String(obj.active))
-        ? (obj.active as KitConfig['active'])
-        : fallback.active,
-      starter: validStarters.has(String(obj.starter))
-        ? (obj.starter as KitConfig['starter'])
-        : fallback.starter,
+      x: sanitizeLobbyNumber(obj.x, -8, 44, 17.5),
+      y: sanitizeLobbyNumber(obj.y, -4, 42, 6),
+      z: sanitizeLobbyNumber(obj.z, -8, 44, 26.5),
+      yaw: sanitizeLobbyNumber(obj.yaw, -100, 100, 0),
+      pitch: sanitizeLobbyNumber(obj.pitch, -1.6, 1.6, -0.04),
+      sprinting: Boolean(obj.sprinting),
+      sneaking: Boolean(obj.sneaking),
     };
+  }
+
+  function sanitizeKit(_raw: unknown): KitConfig {
+    return STANDARD_KIT;
+  }
+
+  function sanitizeEmail(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim().toLowerCase().slice(0, 120);
+    return trimmed.includes('@') ? trimmed : null;
+  }
+
+  function sanitizeUid(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim().slice(0, 80);
+    return trimmed.length > 0 ? trimmed : null;
   }
 
   interface ClientSession {
     id: string;
     ws: WebSocket;
+    isAlive: boolean;
     roomCode: string | null;
+    inLobby: boolean;
     name: string;
+    email: string | null;
+    uid: string | null;
+    role: PrivilegeRole;
+    previewRole: PrivilegeRole | null;
+    level: number;
     kit: KitConfig;
+    kitName: string;
     avatar: AvatarConfig;
+    lobbyPose: LobbyPoseInput;
+    sessionRedeemedCodes: Set<string>;
   }
 
   interface RoomMember {
@@ -192,13 +204,16 @@ async function bootstrap() {
     private suddenDeathTimer = 0;
     private selfSyncAccum = 0;
     private interval: NodeJS.Timeout | null = null;
+    private room: RoomInstance;
 
     constructor(
-      private room: RoomInstance,
+      room: RoomInstance,
       members: RoomMember[],
       fillWithBots: boolean,
     ) {
-      const arena = buildArenaMap(room.mode, room.mapTheme);
+      this.room = room;
+      const chosenMap = resolveMapTheme(room.mapTheme);
+      const arena = buildArenaMap(room.mode, chosenMap);
       this.mode = arena.mode;
       this.mapTheme = arena.mapTheme;
       this.mapWidth = arena.mapWidth;
@@ -242,7 +257,6 @@ async function bootstrap() {
       }
 
       const shouldSpawnBots = this.mode !== '1v1' && (fillWithBots || occupiedTeams.size <= 1);
-      const botKits = [BUILTIN_KITS[0], BUILTIN_KITS[1], BUILTIN_KITS[3], BUILTIN_KITS[2]];
       const botPolicies: Array<Actor['policy']> = ['rusher', 'juggernaut', 'saboteur', 'rusher'];
 
       const usedBotNames = new Set<string>(this.actors.map((a) => a.name));
@@ -267,7 +281,7 @@ async function bootstrap() {
             botName,
             teamId,
             false,
-            botKits[(slot + (teamId === 'blue' ? 1 : 0)) % botKits.length],
+            STANDARD_KIT,
             this.teams[teamId].spawnTile,
             this.centerX,
             this.centerZ,
@@ -579,10 +593,6 @@ async function bootstrap() {
           });
           const knock = usingKb ? 12.5 : actor.sprinting ? 8.8 : 6.2;
           this.damageAndKnock(actor, target, dmg, knock, Boolean(msg.isCrit));
-          if (actor.kit.passive === 'vampiric_strikes') {
-            actor.hp = Math.min(actor.maxHp, actor.hp + 4);
-            this.selfDirty.add(actor.id);
-          }
           break;
         }
         case 'match:fire_proj': {
@@ -592,11 +602,11 @@ async function bootstrap() {
           if (msg.kind === 'arrow') {
             if (!slot || slot.kind !== 'void_bow' || actor.attackCooldown > 0.04) return;
             const arrowIdx = actor.hotbar.findIndex((s) => s?.kind === 'arrow' && s.count > 0);
-            if (arrowIdx === -1 && actor.kit.passive !== 'eagle_eye') return;
-            if (arrowIdx !== -1) this.consumeSlot(actor, arrowIdx);
+            if (arrowIdx === -1) return;
+            this.consumeSlot(actor, arrowIdx);
             const charge = Math.max(0, Math.min(1, Number(msg.charge) || 0.75));
             const powerScale = 0.72 + charge * 0.48;
-            actor.attackCooldown = actor.kit.passive === 'eagle_eye' ? 0.28 : 0.4;
+            actor.attackCooldown = 0.4;
             this.spawnProjectile(
               'arrow',
               actor,
@@ -654,7 +664,7 @@ async function bootstrap() {
             'Iron Golem',
             actor.team,
             false,
-            BUILTIN_KITS[5],
+            STANDARD_KIT,
             this.teams[actor.team].bedFoot,
             this.centerX,
             this.centerZ,
@@ -707,106 +717,7 @@ async function bootstrap() {
           break;
         }
         case 'match:kit_active': {
-          if (!actor.alive || actor.kitCooldown > 0.05) return;
-          actor.kitCooldown = getKitCooldown(actor.kit.active);
-          const cp = Math.cos(msg.pitch);
-          const dx = -Math.sin(msg.yaw) * cp;
-          const dy = Math.sin(msg.pitch);
-          const dz = -Math.cos(msg.yaw) * cp;
-
-          switch (actor.kit.active) {
-            case 'leap_slam': {
-              this.sendTo(client, {
-                type: 'match:damaged',
-                targetId: actor.id,
-                damage: 0,
-                knockVx: dx * 11.5,
-                knockVy: 6.2,
-                knockVz: dz * 11.5,
-                isCrit: false,
-              });
-              for (const other of this.actors) {
-                if (other.team === actor.team || !other.alive) continue;
-                if (Math.hypot(other.x - actor.x, other.z - actor.z) < 4.2) {
-                  this.damageAndKnock(actor, other, 22, 9.5, false);
-                }
-              }
-              break;
-            }
-            case 'instant_bridge': {
-              const fdx = -Math.sin(msg.yaw);
-              const fdz = -Math.cos(msg.yaw);
-              const by = Math.floor(actor.y - 0.5);
-              let placed = 0;
-              for (let s = 1; s <= 5; s++) {
-                const bx = Math.floor(actor.x + fdx * s);
-                const bz = Math.floor(actor.z + fdz * s);
-                if (inBounds(bx, by, bz, this.mapWidth, this.mapDepth) && !this.voxels.has(voxelKey(bx, by, bz))) {
-                  this.voxels.set(voxelKey(bx, by, bz), {
-                    kind: 'wool',
-                    hp: 24,
-                    maxHp: 24,
-                    owner: actor.team,
-                  });
-                  placed++;
-                  this.broadcast({
-                    type: 'match:block_placed',
-                    x: bx,
-                    y: by,
-                    z: bz,
-                    kind: 'wool',
-                    owner: actor.team,
-                  });
-                }
-              }
-              const st = this.actorStats.get(actor.id);
-              if (st) st.blocksPlaced += placed;
-              break;
-            }
-            case 'arrow_volley': {
-              const dmg = computeBowDamage(actor);
-              for (const off of [-0.14, 0, 0.14]) {
-                this.spawnProjectile('arrow', actor, msg.yaw + off, msg.pitch, 28, dmg, 1.8);
-              }
-              break;
-            }
-            case 'fireball_volley': {
-              this.spawnProjectile('fireball', actor, msg.yaw, msg.pitch, 19, 28, 2.6);
-              break;
-            }
-            case 'blink_step': {
-              for (let dist = 6.0; dist >= 1.5; dist -= 0.75) {
-                const tx = actor.x + dx * dist;
-                const tz = actor.z + dz * dist;
-                const ty = Math.max(BASE_Y, Math.round(actor.y + dy * dist));
-                if (inBounds(Math.floor(tx), ty, Math.floor(tz), this.mapWidth, this.mapDepth) && !this.collidesVoxelBox(tx, ty, tz, actor.radius, actor.height)) {
-                  actor.x = tx;
-                  actor.y = ty;
-                  actor.z = tz;
-                  actor.speedBoostTimer = Math.max(actor.speedBoostTimer, 2.0);
-                  this.broadcast({ type: 'match:teleport', targetId: actor.id, x: tx, y: ty, z: tz });
-                  break;
-                }
-              }
-              break;
-            }
-            case 'healing_totem': {
-              actor.hp = Math.min(actor.maxHp, actor.hp + 32);
-              actor.shieldHp = Math.min(30, actor.shieldHp + 12);
-              actor.regenTimer = Math.max(actor.regenTimer, 5.0);
-              break;
-            }
-            case 'shockwave_push': {
-              for (const other of this.actors) {
-                if (other.team === actor.team || !other.alive) continue;
-                if (Math.hypot(other.x - actor.x, other.z - actor.z) < 4.5) {
-                  this.damageAndKnock(actor, other, 12, 12.0, false);
-                }
-              }
-              break;
-            }
-          }
-          this.selfDirty.add(actor.id);
+          // Combat kits removed — all players play with equal gear
           break;
         }
         case 'match:shop_buy': {
@@ -990,8 +901,8 @@ async function bootstrap() {
               hp: Math.round(actor.hp),
               maxHp: actor.maxHp,
               shieldHp: Math.round(actor.shieldHp),
-              kitCooldown: Number(actor.kitCooldown.toFixed(1)),
-              rageStacks: actor.rageStacks,
+              kitCooldown: 0,
+              rageStacks: 0,
               stats: st,
             },
           });
@@ -1170,18 +1081,6 @@ async function bootstrap() {
         actor.magicMilkTimer = Math.max(0, actor.magicMilkTimer - dt);
         actor.slowTimer = Math.max(0, actor.slowTimer - dt);
 
-        if (actor.kit.passive === 'eagle_eye') {
-          actor.arrowRegenTimer += dt;
-          if (actor.arrowRegenTimer >= 4.0) {
-            actor.arrowRegenTimer = 0;
-            const arrows = actor.hotbar.find((s) => s?.kind === 'arrow');
-            if (!arrows || arrows.count < 16) {
-              addHotbarItem(actor, 'arrow', 1);
-              this.selfDirty.add(actor.id);
-            }
-          }
-        }
-
         const team = this.teams[actor.team];
         const nearHealPool =
           team.upgrades.heal_pool > 0 &&
@@ -1229,11 +1128,7 @@ async function bootstrap() {
         for (let i = this.drops.length - 1; i >= 0; i--) {
           const d = this.drops[i];
           if (Math.hypot(actor.x - d.x, actor.z - d.z) < 1.45 && Math.abs(actor.y - d.y) < 1.9) {
-            let amt = d.amount;
-            if (actor.kit.passive === 'forge_overclock' && (d.type === 'iron' || d.type === 'gold')) {
-              amt = Math.max(amt + 1, Math.ceil(amt * 1.35));
-            }
-            actor.wallet[d.type] += amt;
+            actor.wallet[d.type] += d.amount;
             syncOreHotbarSlots(actor);
             this.selfDirty.add(actor.id);
             const ownerMember = this.room.members.find((m) => m.client.id === actor.id);
@@ -1652,7 +1547,6 @@ async function bootstrap() {
           if (actor.team === team && actor.id !== ownerId) continue;
 
           let finalDmg = Math.round(damage * falloff);
-          if (actor.kit.passive === 'ember_ward') finalDmg = Math.round(finalDmg * 0.5);
           if (actor.id === ownerId) finalDmg = Math.min(10, Math.round(finalDmg * 0.28));
 
           const dx = actor.x - wx;
@@ -1691,9 +1585,6 @@ async function bootstrap() {
       if (!destroyBed(this.teams, this.voxels, victimTeam)) return;
       const st = this.actorStats.get(breaker.id);
       if (st) st.bedsBroken += 1;
-      if (breaker.kit.passive === 'shadow_step') {
-        breaker.speedBoostTimer = Math.max(breaker.speedBoostTimer, 4.0);
-      }
       this.selfDirty.add(breaker.id);
       this.broadcast({
         type: 'match:bed_broken',
@@ -1807,15 +1698,25 @@ async function bootstrap() {
     public inMatch = false;
     public match: ServerMatch | null = null;
     private nextChatId = 1;
+    public code: string;
+    public visibility: RoomVisibility;
+    public mode: GameMode;
+    public mapTheme: MapChoice;
+    public fillWithBots: boolean;
 
     constructor(
-      public code: string,
-      public visibility: RoomVisibility,
-      public mode: GameMode,
-      public mapTheme: MapThemeId,
-      public fillWithBots: boolean,
+      code: string,
+      visibility: RoomVisibility,
+      mode: GameMode,
+      mapTheme: MapChoice,
+      fillWithBots: boolean,
       hostClient: ClientSession,
     ) {
+      this.code = code;
+      this.visibility = visibility;
+      this.mode = mode;
+      this.mapTheme = mapTheme;
+      this.fillWithBots = fillWithBots;
       if (this.mode === '1v1') {
         this.fillWithBots = false;
       }
@@ -1829,9 +1730,9 @@ async function bootstrap() {
       return spec.activeTeams.length * spec.playersPerTeam;
     }
 
-    public setMode(nextMode: GameMode, nextMapTheme?: MapThemeId): void {
+    public setMode(nextMode: GameMode, nextMapTheme?: MapChoice): void {
       this.mode = nextMode;
-      this.mapTheme = sanitizeMapTheme(nextMapTheme, nextMode);
+      this.mapTheme = sanitizeMapChoice(nextMapTheme ?? this.mapTheme);
       if (nextMode === '1v1') {
         this.fillWithBots = false;
       }
@@ -1955,7 +1856,107 @@ async function bootstrap() {
   }
 
   const rooms = new Map<string, RoomInstance>();
+  const allClients = new Set<ClientSession>();
+  const lobbySessions = new Set<ClientSession>();
+  const promotedByEmail = new Map<string, 'admin' | 'builder'>();
+  const promotedBySession = new Map<string, 'admin' | 'builder'>();
+  let bannedRecords: BannedPlayerRecord[] = [];
+  let serverOwnerCodes: PromoCodeDef[] = [];
+  const serverRedeemedByAccount = new Map<string, Set<string>>();
+  let lobbyDirty = false;
   let nextClientSeq = 1;
+
+  function loadPersistedServerState(): void {
+    try {
+      if (!fs.existsSync(SERVER_STATE_FILE)) return;
+      const raw = JSON.parse(fs.readFileSync(SERVER_STATE_FILE, 'utf8')) as {
+        ownerCodes?: unknown;
+        redeemedByAccount?: Record<string, string[]>;
+        bannedRecords?: BannedPlayerRecord[];
+        promotedByEmail?: Record<string, 'admin' | 'builder'>;
+      };
+      if (raw.ownerCodes) {
+        serverOwnerCodes = sanitizePromoCodeList(raw.ownerCodes);
+      }
+      if (raw.redeemedByAccount && typeof raw.redeemedByAccount === 'object') {
+        for (const [acct, list] of Object.entries(raw.redeemedByAccount)) {
+          if (!Array.isArray(list)) continue;
+          serverRedeemedByAccount.set(
+            acct,
+            new Set(list.map((c) => sanitizePromoCodeKey(String(c || ''))).filter(Boolean)),
+          );
+        }
+      }
+      if (Array.isArray(raw.bannedRecords)) {
+        bannedRecords = raw.bannedRecords;
+      }
+      if (raw.promotedByEmail && typeof raw.promotedByEmail === 'object') {
+        for (const [email, role] of Object.entries(raw.promotedByEmail)) {
+          if (role === 'admin' || role === 'builder') {
+            promotedByEmail.set(email.toLowerCase(), role);
+          }
+        }
+      }
+    } catch {
+      // Fall back cleanly to in-memory state
+    }
+  }
+
+  function savePersistedServerState(): void {
+    try {
+      fs.mkdirSync(path.dirname(SERVER_STATE_FILE), { recursive: true });
+      const redeemedObj: Record<string, string[]> = {};
+      for (const [acct, set] of serverRedeemedByAccount.entries()) {
+        redeemedObj[acct] = Array.from(set);
+      }
+      const promotedObj: Record<string, 'admin' | 'builder'> = {};
+      for (const [email, role] of promotedByEmail.entries()) {
+        promotedObj[email] = role;
+      }
+      fs.writeFileSync(
+        SERVER_STATE_FILE,
+        JSON.stringify(
+          {
+            ownerCodes: serverOwnerCodes,
+            redeemedByAccount: redeemedObj,
+            bannedRecords,
+            promotedByEmail: promotedObj,
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+    } catch {
+      // Ignore disk write errors on read-only environments
+    }
+  }
+
+  loadPersistedServerState();
+
+  function getAccountKey(c: ClientSession): string | null {
+    if (c.uid) return `uid:${c.uid}`;
+    if (c.email) return `email:${c.email}`;
+    return null;
+  }
+
+  function resolveClientRole(c: ClientSession): PrivilegeRole {
+    if (isOwnerEmail(c.email)) {
+      return c.previewRole ?? 'owner';
+    }
+    if (c.email) {
+      const byEmail = promotedByEmail.get(c.email);
+      if (byEmail) return byEmail;
+    }
+    const bySession = promotedBySession.get(c.id);
+    if (bySession) return bySession;
+    return 'player';
+  }
+
+  function hasAdminAuthority(c: ClientSession): boolean {
+    if (isOwnerEmail(c.email)) return true;
+    return resolveClientRole(c) === 'admin';
+  }
 
   function send(ws: WebSocket, msg: ServerToClientMsg): void {
     if (ws.readyState === WebSocket.OPEN) {
@@ -1963,12 +1964,94 @@ async function bootstrap() {
     }
   }
 
+  function sendOwnerCodesToClient(c: ClientSession): void {
+    // Strictly send custom code list ONLY to the authenticated Owner account.
+    if (!isOwnerEmail(c.email) || c.ws.readyState !== WebSocket.OPEN) return;
+    send(c.ws, { type: 'codes:owner_list', codes: serverOwnerCodes });
+  }
+
+  function broadcastOwnerCodes(): void {
+    for (const c of allClients) {
+      sendOwnerCodesToClient(c);
+    }
+  }
+
+  function broadcastBanListToStaff(): void {
+    for (const c of allClients) {
+      if (c.ws.readyState === WebSocket.OPEN && hasAdminAuthority(c)) {
+        send(c.ws, { type: 'staff:ban_list', bans: bannedRecords });
+      }
+    }
+  }
+
+  function broadcastPublicRooms(): void {
+    const list = publicRoomsList();
+    for (const c of allClients) {
+      if (c.ws.readyState !== WebSocket.OPEN) continue;
+      const room = c.roomCode ? rooms.get(c.roomCode) : undefined;
+      if (room && room.inMatch) continue;
+      send(c.ws, { type: 'rooms:listed', rooms: list });
+    }
+  }
+
+  function broadcastLobbyState(): void {
+    lobbyDirty = false;
+    const active: ClientSession[] = [];
+    for (const c of lobbySessions) {
+      if (c.ws.readyState !== WebSocket.OPEN) continue;
+      c.role = resolveClientRole(c);
+      active.push(c);
+    }
+    for (const recipient of active) {
+      const canSeeEmails = hasAdminAuthority(recipient);
+      const players: LobbyPlayerState[] = active.map((c) => ({
+        id: c.id,
+        name: c.name,
+        email: canSeeEmails || c.id === recipient.id ? c.email : null,
+        role: c.role,
+        level: c.level,
+        kitName: 'Standard',
+        avatar: c.avatar,
+        x: c.lobbyPose.x,
+        y: c.lobbyPose.y,
+        z: c.lobbyPose.z,
+        yaw: c.lobbyPose.yaw,
+        pitch: c.lobbyPose.pitch,
+        sprinting: c.lobbyPose.sprinting,
+        sneaking: c.lobbyPose.sneaking,
+      }));
+      send(recipient.ws, { type: 'lobby:state', selfId: recipient.id, players });
+    }
+  }
+
+  function leaveLobbyHub(client: ClientSession, shouldBroadcast = true): void {
+    if (!client.inLobby) return;
+    client.inLobby = false;
+    lobbySessions.delete(client);
+    if (shouldBroadcast && lobbySessions.size > 0) {
+      broadcastLobbyState();
+    }
+  }
+
+  function evictBannedOrKickedSession(target: ClientSession, reason: string): void {
+    leaveLobbyHub(target, false);
+    leaveCurrentRoom(target);
+    send(target.ws, { type: 'staff:kicked', reason });
+  }
+
+  setInterval(() => {
+    if (lobbyDirty && lobbySessions.size > 0) {
+      broadcastLobbyState();
+    }
+  }, 85);
+
   function leaveCurrentRoom(client: ClientSession): void {
     if (!client.roomCode) return;
     const room = rooms.get(client.roomCode);
     client.roomCode = null;
     if (!room) return;
 
+    const wasPublic = room.visibility === 'public';
     if (room.match) {
       room.match.removeHuman(client.id);
     }
@@ -1976,12 +2059,14 @@ async function bootstrap() {
     if (room.members.length === 0) {
       room.match?.stop();
       rooms.delete(room.code);
+      if (wasPublic) broadcastPublicRooms();
       return;
     }
     if (room.hostId === client.id) {
       room.hostId = room.members[0].client.id;
     }
     room.broadcastRoomState();
+    if (wasPublic) broadcastPublicRooms();
   }
 
   function publicRoomsList(): RoomSummary[] {
@@ -2000,7 +2085,7 @@ async function bootstrap() {
 
   let serverReady = false;
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, ready: serverReady, rooms: rooms.size });
+    res.json({ ok: true, ready: serverReady, rooms: rooms.size, lobbyPlayers: lobbySessions.size });
   });
 
   let resolveReady!: () => void;
@@ -2073,17 +2158,47 @@ async function bootstrap() {
     }
   })();
 
+  // Protocol-level WS heartbeat keeps cross-device mobile/NAT sockets healthy and prunes dead tabs.
+  setInterval(() => {
+    for (const c of Array.from(allClients)) {
+      if (!c.isAlive) {
+        c.ws.terminate();
+        continue;
+      }
+      c.isAlive = false;
+      if (c.ws.readyState === WebSocket.OPEN) {
+        c.ws.ping();
+      }
+    }
+  }, 25000);
+
   wss.on('connection', (ws) => {
     const client: ClientSession = {
       id: `p_${nextClientSeq++}`,
       ws,
+      isAlive: true,
       roomCode: null,
+      inLobby: false,
       name: 'Player',
-      kit: BUILTIN_KITS[0],
+      email: null,
+      uid: null,
+      role: 'player',
+      previewRole: null,
+      level: 1,
+      kit: STANDARD_KIT,
+      kitName: STANDARD_KIT.name,
       avatar: DEFAULT_AVATAR,
+      lobbyPose: sanitizeLobbyPose(null),
+      sessionRedeemedCodes: new Set<string>(),
     };
+    allClients.add(client);
+
+    ws.on('pong', () => {
+      client.isAlive = true;
+    });
 
     ws.on('message', (rawBuf) => {
+      client.isAlive = true;
       let msg: ClientToServerMsg;
       try {
         msg = JSON.parse(rawBuf.toString('utf8')) as ClientToServerMsg;
@@ -2097,30 +2212,369 @@ async function bootstrap() {
         return;
       }
 
+      if (msg.type === 'auth:identify') {
+        client.name = sanitizePlayerName(msg.name);
+        client.email = sanitizeEmail(msg.email);
+        client.uid = sanitizeUid(msg.uid);
+        if (!isOwnerEmail(client.email) && isPlayerBanned(client.name, client.email, bannedRecords)) {
+          evictBannedOrKickedSession(client, 'You are banned from this lobby.');
+          return;
+        }
+        if (isOwnerEmail(client.email)) {
+          client.previewRole = msg.role ? sanitizePrivilegeRole(msg.role) : client.previewRole ?? 'owner';
+        } else {
+          client.previewRole = null;
+        }
+        client.role = resolveClientRole(client);
+        sendOwnerCodesToClient(client);
+        if (hasAdminAuthority(client)) {
+          send(ws, { type: 'staff:ban_list', bans: bannedRecords });
+        }
+        if (client.inLobby) {
+          broadcastLobbyState();
+        }
+        return;
+      }
+
+      if (msg.type === 'codes:sync_owner') {
+        if (!isOwnerEmail(client.email)) {
+          send(ws, { type: 'error', message: 'Only the Owner can sync secret codes.' });
+          return;
+        }
+        // Keep server as authoritative; merge incoming local codes only when adding missing keys.
+        const incoming = sanitizePromoCodeList(msg.codes);
+        if (incoming.length > 0 && serverOwnerCodes.length === 0) {
+          serverOwnerCodes = mergePromoCodeLists(serverOwnerCodes, incoming);
+          savePersistedServerState();
+        }
+        sendOwnerCodesToClient(client);
+        return;
+      }
+
+      if (msg.type === 'codes:create') {
+        if (!isOwnerEmail(client.email)) {
+          send(ws, {
+            type: 'codes:redeem_result',
+            ok: false,
+            code: '',
+            message: 'Only the Owner can create secret codes.',
+            coinsGranted: 0,
+            gemsGranted: 0,
+            cratesGranted: 0,
+          });
+          return;
+        }
+        const created = createOwnerSecretCode(
+          serverOwnerCodes,
+          msg.code,
+          msg.coins,
+          msg.gems,
+          msg.crates,
+          msg.label,
+        );
+        if (created.ok) {
+          serverOwnerCodes = sanitizePromoCodeList(created.codes);
+          savePersistedServerState();
+          broadcastOwnerCodes();
+        }
+        send(ws, {
+          type: 'codes:redeem_result',
+          ok: created.ok,
+          code: created.created?.code ?? sanitizePromoCodeKey(msg.code),
+          message: created.message,
+          coinsGranted: 0,
+          gemsGranted: 0,
+          cratesGranted: 0,
+        });
+        return;
+      }
+
+      if (msg.type === 'codes:delete') {
+        if (!isOwnerEmail(client.email)) {
+          send(ws, { type: 'error', message: 'Only the Owner can delete secret codes.' });
+          return;
+        }
+        const key = sanitizePromoCodeKey(msg.code);
+        serverOwnerCodes = serverOwnerCodes.filter((c) => c.code !== key);
+        savePersistedServerState();
+        broadcastOwnerCodes();
+        return;
+      }
+
+      if (msg.type === 'codes:redeem') {
+        const code = sanitizePromoCodeKey(msg.code);
+        if (!code) {
+          send(ws, {
+            type: 'codes:redeem_result',
+            ok: false,
+            code: '',
+            message: 'Enter a secret code from the Owner first.',
+            coinsGranted: 0,
+            gemsGranted: 0,
+            cratesGranted: 0,
+          });
+          return;
+        }
+        const def = PROMO_CODES[code] ?? serverOwnerCodes.find((c) => c.code === code);
+        if (!def) {
+          send(ws, {
+            type: 'codes:redeem_result',
+            ok: false,
+            code,
+            message: `Invalid code "${code}". Ask the Owner for active codes.`,
+            coinsGranted: 0,
+            gemsGranted: 0,
+            cratesGranted: 0,
+          });
+          return;
+        }
+        const acctKey = getAccountKey(client);
+        const acctSet = acctKey ? serverRedeemedByAccount.get(acctKey) : undefined;
+        const clientList = Array.isArray(msg.alreadyRedeemed)
+          ? msg.alreadyRedeemed.map((c) => sanitizePromoCodeKey(String(c || '')))
+          : [];
+        if (
+          client.sessionRedeemedCodes.has(code) ||
+          acctSet?.has(code) ||
+          clientList.includes(code)
+        ) {
+          send(ws, {
+            type: 'codes:redeem_result',
+            ok: false,
+            code,
+            message: `Code "${code}" has already been redeemed.`,
+            coinsGranted: 0,
+            gemsGranted: 0,
+            cratesGranted: 0,
+          });
+          return;
+        }
+        client.sessionRedeemedCodes.add(code);
+        if (acctKey) {
+          let nextSet = serverRedeemedByAccount.get(acctKey);
+          if (!nextSet) {
+            nextSet = new Set<string>();
+            serverRedeemedByAccount.set(acctKey, nextSet);
+          }
+          nextSet.add(code);
+          savePersistedServerState();
+        }
+        const rewardParts: string[] = [];
+        if (def.coins > 0) rewardParts.push(`+${def.coins} Coins`);
+        if (def.gems > 0) rewardParts.push(`+${def.gems} Gems`);
+        if (def.crates > 0) rewardParts.push(`+${def.crates} Lucky Crate${def.crates > 1 ? 's' : ''}`);
+        send(ws, {
+          type: 'codes:redeem_result',
+          ok: true,
+          code,
+          message: `${def.label}: ${rewardParts.join(' & ')}!`,
+          coinsGranted: def.coins,
+          gemsGranted: def.gems,
+          cratesGranted: def.crates,
+        });
+        return;
+      }
+
+      if (msg.type === 'lobby:join') {
+        client.name = sanitizePlayerName(msg.name);
+        client.email = sanitizeEmail(msg.email);
+        client.uid = sanitizeUid(msg.uid);
+        if (!isOwnerEmail(client.email) && isPlayerBanned(client.name, client.email, bannedRecords)) {
+          send(ws, { type: 'staff:kicked', reason: 'You are banned from this lobby.' });
+          return;
+        }
+        if (isOwnerEmail(client.email)) {
+          client.previewRole = msg.role ? sanitizePrivilegeRole(msg.role) : client.previewRole ?? 'owner';
+        } else {
+          client.previewRole = null;
+        }
+        client.role = resolveClientRole(client);
+        client.level =
+          typeof msg.level === 'number' && Number.isFinite(msg.level)
+            ? Math.max(1, Math.min(999, Math.floor(msg.level)))
+            : client.level;
+        client.kitName = 'Standard';
+        client.avatar = sanitizeAvatarConfig(msg.avatar);
+        client.lobbyPose = sanitizeLobbyPose(msg.pose);
+        client.inLobby = true;
+        lobbySessions.add(client);
+        broadcastLobbyState();
+        sendOwnerCodesToClient(client);
+        if (hasAdminAuthority(client)) {
+          send(ws, { type: 'staff:ban_list', bans: bannedRecords });
+        }
+        return;
+      }
+
+      if (msg.type === 'lobby:pose') {
+        if (!client.inLobby) return;
+        client.lobbyPose = sanitizeLobbyPose(msg.pose);
+        lobbyDirty = true;
+        return;
+      }
+
+      if (msg.type === 'lobby:leave') {
+        leaveLobbyHub(client, true);
+        return;
+      }
+
+      if (msg.type === 'staff:set_role') {
+        if (!isOwnerEmail(client.email)) {
+          send(ws, { type: 'error', message: 'Only the Owner can promote or change player roles.' });
+          return;
+        }
+        const nextRole = sanitizePrivilegeRole(msg.role);
+        let target: ClientSession | undefined;
+        for (const c of allClients) {
+          if (c.id === msg.targetId) {
+            target = c;
+            break;
+          }
+        }
+        if (!target) return;
+        if (target.id === client.id) {
+          client.previewRole = nextRole;
+          client.role = resolveClientRole(client);
+          broadcastLobbyState();
+          send(ws, { type: 'staff:ban_list', bans: bannedRecords });
+          return;
+        }
+        if (isOwnerEmail(target.email)) {
+          send(ws, { type: 'error', message: 'Cannot change another Owner session role.' });
+          return;
+        }
+        const grantedRole: 'admin' | 'builder' | null =
+          nextRole === 'admin' || nextRole === 'builder' ? nextRole : null;
+        if (target.email) {
+          if (grantedRole) promotedByEmail.set(target.email, grantedRole);
+          else promotedByEmail.delete(target.email);
+        }
+        if (grantedRole) promotedBySession.set(target.id, grantedRole);
+        else promotedBySession.delete(target.id);
+        target.role = resolveClientRole(target);
+        savePersistedServerState();
+        broadcastLobbyState();
+        if (hasAdminAuthority(target)) {
+          send(target.ws, { type: 'staff:ban_list', bans: bannedRecords });
+        }
+        return;
+      }
+
+      if (msg.type === 'staff:kick') {
+        if (!hasAdminAuthority(client)) {
+          send(ws, { type: 'error', message: 'Only Owner or promoted Admins can kick players.' });
+          return;
+        }
+        let target: ClientSession | undefined;
+        for (const c of allClients) {
+          if (c.id === msg.targetId) {
+            target = c;
+            break;
+          }
+        }
+        if (!target || target.id === client.id) return;
+        if (isOwnerEmail(target.email)) {
+          send(ws, { type: 'error', message: 'Cannot kick the Owner.' });
+          return;
+        }
+        const reason = sanitizeChatText(msg.reason || '') || 'Kicked by staff.';
+        evictBannedOrKickedSession(target, reason);
+        broadcastLobbyState();
+        return;
+      }
+
+      if (msg.type === 'staff:ban') {
+        if (!hasAdminAuthority(client)) {
+          send(ws, { type: 'error', message: 'Only Owner or promoted Admins can ban players.' });
+          return;
+        }
+        let target: ClientSession | undefined;
+        if (msg.targetId) {
+          for (const c of allClients) {
+            if (c.id === msg.targetId) {
+              target = c;
+              break;
+            }
+          }
+        }
+        const targetName = sanitizePlayerName(target?.name ?? msg.name);
+        const targetEmail = sanitizeEmail(target?.email ?? msg.email);
+        if (isOwnerEmail(targetEmail)) {
+          send(ws, { type: 'error', message: 'Cannot ban the Owner.' });
+          return;
+        }
+        const reason = sanitizeChatText(msg.reason || '') || 'Banned by staff.';
+        const byRoleLabel = isOwnerEmail(client.email) ? 'Owner' : 'Admin';
+        bannedRecords = banPlayerInList(
+          bannedRecords,
+          targetName,
+          reason,
+          byRoleLabel,
+          Date.now(),
+          targetEmail,
+        );
+        savePersistedServerState();
+        for (const c of Array.from(allClients)) {
+          if (!isOwnerEmail(c.email) && isPlayerBanned(c.name, c.email, bannedRecords)) {
+            evictBannedOrKickedSession(c, `Banned: ${reason}`);
+          }
+        }
+        broadcastLobbyState();
+        broadcastBanListToStaff();
+        return;
+      }
+
+      if (msg.type === 'staff:unban') {
+        if (!hasAdminAuthority(client)) {
+          send(ws, { type: 'error', message: 'Only Owner or promoted Admins can unban players.' });
+          return;
+        }
+        bannedRecords = unbanPlayerInList(bannedRecords, msg.name);
+        savePersistedServerState();
+        broadcastBanListToStaff();
+        return;
+      }
+
       if (msg.type === 'rooms:list') {
         send(ws, { type: 'rooms:listed', rooms: publicRoomsList() });
         return;
       }
 
       if (msg.type === 'room:create') {
-        leaveCurrentRoom(client);
         client.name = sanitizePlayerName(msg.name);
+        if (msg.email !== undefined) client.email = sanitizeEmail(msg.email);
+        if (msg.uid !== undefined) client.uid = sanitizeUid(msg.uid);
+        client.role = resolveClientRole(client);
+        if (!isOwnerEmail(client.email) && isPlayerBanned(client.name, client.email, bannedRecords)) {
+          send(ws, { type: 'error', message: 'You are banned from playing online.' });
+          return;
+        }
+        leaveCurrentRoom(client);
         client.kit = sanitizeKit(msg.kit);
         client.avatar = sanitizeAvatarConfig(msg.avatar);
         let code = generateRoomCode();
         while (rooms.has(code)) code = generateRoomCode();
         const vis: RoomVisibility = msg.visibility === 'public' ? 'public' : 'private';
         const mode = sanitizeMode(msg.mode);
-        const mapTheme = sanitizeMapTheme(msg.mapTheme, mode);
+        const mapTheme = sanitizeMapChoice(msg.mapTheme);
         const fillBots = mode === '1v1' ? false : Boolean(msg.fillWithBots);
         const room = new RoomInstance(code, vis, mode, mapTheme, fillBots, client);
         rooms.set(code, room);
         room.broadcastRoomState();
+        if (vis === 'public') broadcastPublicRooms();
         return;
       }
 
       if (msg.type === 'room:join') {
-        const code = normalizeRoomCode(msg.code);
+        client.name = sanitizePlayerName(msg.name);
+        if (msg.email !== undefined) client.email = sanitizeEmail(msg.email);
+        if (msg.uid !== undefined) client.uid = sanitizeUid(msg.uid);
+        client.role = resolveClientRole(client);
+        if (!isOwnerEmail(client.email) && isPlayerBanned(client.name, client.email, bannedRecords)) {
+          send(ws, { type: 'error', message: 'You are banned from playing online.' });
+          return;
+        }
+        const code = extractRoomCodeInput(msg.code);
         const room = rooms.get(code);
         if (!room) {
           send(ws, { type: 'error', message: `Room "${code}" not found.` });
@@ -2136,7 +2590,6 @@ async function bootstrap() {
           return;
         }
         leaveCurrentRoom(client);
-        client.name = sanitizePlayerName(msg.name);
         client.kit = sanitizeKit(msg.kit);
         client.avatar = sanitizeAvatarConfig(msg.avatar);
         const team = room.pickOpenTeam();
@@ -2147,16 +2600,24 @@ async function bootstrap() {
         room.members.push({ client, team });
         client.roomCode = room.code;
         room.broadcastRoomState();
+        if (room.visibility === 'public') broadcastPublicRooms();
         return;
       }
 
       if (msg.type === 'room:quick_match') {
-        leaveCurrentRoom(client);
         client.name = sanitizePlayerName(msg.name);
+        if (msg.email !== undefined) client.email = sanitizeEmail(msg.email);
+        if (msg.uid !== undefined) client.uid = sanitizeUid(msg.uid);
+        client.role = resolveClientRole(client);
+        if (!isOwnerEmail(client.email) && isPlayerBanned(client.name, client.email, bannedRecords)) {
+          send(ws, { type: 'error', message: 'You are banned from playing online.' });
+          return;
+        }
+        leaveCurrentRoom(client);
         client.kit = sanitizeKit(msg.kit);
         client.avatar = sanitizeAvatarConfig(msg.avatar);
         const mode = sanitizeMode(msg.mode);
-        const mapTheme = sanitizeMapTheme(msg.mapTheme, mode);
+        const mapTheme = sanitizeMapChoice(msg.mapTheme);
         const open = Array.from(rooms.values()).find(
           (r) => r.visibility === 'public' && !r.inMatch && r.mode === mode && r.members.length < r.maxPlayers(),
         );
@@ -2172,6 +2633,7 @@ async function bootstrap() {
           rooms.set(code, room);
           room.broadcastRoomState();
         }
+        broadcastPublicRooms();
         return;
       }
 
@@ -2188,12 +2650,13 @@ async function bootstrap() {
         const nextMode = sanitizeMode(msg.mode);
         room.setMode(nextMode, msg.mapTheme);
         room.broadcastRoomState();
+        if (room.visibility === 'public') broadcastPublicRooms();
         return;
       }
 
       if (msg.type === 'room:set_map') {
         if (room.inMatch || room.hostId !== client.id) return;
-        room.mapTheme = sanitizeMapTheme(msg.mapTheme, room.mode);
+        room.mapTheme = sanitizeMapChoice(msg.mapTheme);
         room.broadcastRoomState();
         return;
       }
@@ -2252,6 +2715,12 @@ async function bootstrap() {
             return;
           }
         }
+        for (const m of room.members) {
+          leaveLobbyHub(m.client, false);
+        }
+        if (lobbySessions.size > 0) {
+          broadcastLobbyState();
+        }
         room.inMatch = true;
         room.match = new ServerMatch(
           room,
@@ -2260,6 +2729,7 @@ async function bootstrap() {
         );
         room.match.start();
         room.broadcastRoomState();
+        if (room.visibility === 'public') broadcastPublicRooms();
         return;
       }
 
@@ -2269,6 +2739,9 @@ async function bootstrap() {
     });
 
     ws.on('close', () => {
+      allClients.delete(client);
+      promotedBySession.delete(client.id);
+      leaveLobbyHub(client, true);
       leaveCurrentRoom(client);
     });
   });

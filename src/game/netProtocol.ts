@@ -1,10 +1,13 @@
+import type { BannedPlayerRecord, PrivilegeRole } from './admin';
 import type { AvatarConfig } from './avatar';
+import type { PromoCodeDef } from './rewards';
 import type {
   ArmorTier,
   BlockKind,
   GameMode,
   HotbarSlot,
   KitConfig,
+  MapChoice,
   MapThemeId,
   Projectile,
   ResourceDrop,
@@ -18,6 +21,26 @@ import type {
 } from './types';
 
 export type RoomVisibility = 'private' | 'public';
+
+export interface LobbyPoseInput {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  sprinting: boolean;
+  sneaking: boolean;
+}
+
+export interface LobbyPlayerState extends LobbyPoseInput {
+  id: string;
+  name: string;
+  email?: string | null;
+  role: PrivilegeRole;
+  level?: number;
+  kitName: string;
+  avatar: AvatarConfig;
+}
 
 export interface RoomMemberInfo {
   id: string;
@@ -41,7 +64,7 @@ export interface RoomSummary {
   code: string;
   hostName: string;
   mode: GameMode;
-  mapTheme?: MapThemeId;
+  mapTheme?: MapChoice;
   playerCount: number;
   maxPlayers: number;
   visibility: RoomVisibility;
@@ -52,7 +75,7 @@ export interface RoomSummary {
 export interface RoomStatePayload {
   code: string;
   mode: GameMode;
-  mapTheme?: MapThemeId;
+  mapTheme?: MapChoice;
   visibility: RoomVisibility;
   hostId: string;
   selfId: string;
@@ -210,12 +233,49 @@ export interface PlayerPoseInput {
 
 export type ClientToServerMsg =
   | { type: 'ping'; t: number }
+  | {
+      type: 'lobby:join';
+      name: string;
+      email?: string | null;
+      uid?: string | null;
+      role?: PrivilegeRole;
+      level?: number;
+      kitName?: string;
+      avatar: AvatarConfig;
+      pose: LobbyPoseInput;
+    }
+  | { type: 'lobby:pose'; pose: LobbyPoseInput }
+  | { type: 'lobby:leave' }
+  | { type: 'staff:set_role'; targetId: string; role: 'admin' | 'builder' | 'player' }
+  | { type: 'staff:kick'; targetId: string; reason?: string }
+  | { type: 'staff:ban'; targetId?: string; name: string; email?: string | null; reason: string }
+  | { type: 'staff:unban'; name: string }
+  | {
+      type: 'auth:identify';
+      name: string;
+      email?: string | null;
+      uid?: string | null;
+      role?: PrivilegeRole;
+    }
+  | { type: 'codes:sync_owner'; codes: PromoCodeDef[] }
+  | {
+      type: 'codes:create';
+      code: string;
+      coins: number;
+      gems: number;
+      crates: number;
+      label?: string;
+    }
+  | { type: 'codes:delete'; code: string }
+  | { type: 'codes:redeem'; code: string; alreadyRedeemed?: string[] }
   | { type: 'rooms:list' }
   | {
       type: 'room:create';
       name: string;
+      email?: string | null;
+      uid?: string | null;
       mode: GameMode;
-      mapTheme?: MapThemeId;
+      mapTheme?: MapChoice;
       visibility: RoomVisibility;
       fillWithBots: boolean;
       kit: KitConfig;
@@ -225,21 +285,25 @@ export type ClientToServerMsg =
       type: 'room:join';
       code: string;
       name: string;
+      email?: string | null;
+      uid?: string | null;
       kit: KitConfig;
       avatar: AvatarConfig;
     }
   | {
       type: 'room:quick_match';
       name: string;
+      email?: string | null;
+      uid?: string | null;
       mode: GameMode;
-      mapTheme?: MapThemeId;
+      mapTheme?: MapChoice;
       kit: KitConfig;
       avatar: AvatarConfig;
     }
   | { type: 'room:leave' }
   | { type: 'room:set_team'; team: TeamId }
-  | { type: 'room:set_mode'; mode: GameMode; mapTheme?: MapThemeId }
-  | { type: 'room:set_map'; mapTheme: MapThemeId }
+  | { type: 'room:set_mode'; mode: GameMode; mapTheme?: MapChoice }
+  | { type: 'room:set_map'; mapTheme: MapChoice }
   | { type: 'room:set_fill_bots'; fillWithBots: boolean }
   | { type: 'room:set_profile'; name: string; kit: KitConfig; avatar: AvatarConfig }
   | { type: 'room:chat'; text: string }
@@ -269,6 +333,19 @@ export type ClientToServerMsg =
 export type ServerToClientMsg =
   | { type: 'pong'; t: number }
   | { type: 'error'; message: string }
+  | { type: 'lobby:state'; selfId: string; players: LobbyPlayerState[] }
+  | { type: 'staff:kicked'; reason: string }
+  | { type: 'staff:ban_list'; bans: BannedPlayerRecord[] }
+  | { type: 'codes:owner_list'; codes: PromoCodeDef[] }
+  | {
+      type: 'codes:redeem_result';
+      ok: boolean;
+      code: string;
+      message: string;
+      coinsGranted: number;
+      gemsGranted: number;
+      cratesGranted: number;
+    }
   | { type: 'rooms:listed'; rooms: RoomSummary[] }
   | { type: 'room:state'; room: RoomStatePayload }
   | { type: 'room:chat_msg'; msg: RoomChatMessage }
@@ -322,6 +399,16 @@ export function normalizeRoomCode(raw: string): string {
     .slice(0, 6);
 }
 
+export function extractRoomCodeInput(raw: string): string {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  const match = str.match(/[?&#]room=([A-Za-z0-9_-]{3,12})/i);
+  if (match && match[1]) {
+    return normalizeRoomCode(match[1]);
+  }
+  return normalizeRoomCode(str);
+}
+
 export function sanitizePlayerName(raw: string): string {
   const cleaned = String(raw || '')
     .replace(/[\r\n\t<>]/g, '')
@@ -335,6 +422,17 @@ export function sanitizeChatText(raw: string): string {
     .replace(/[\r\n\t]/g, ' ')
     .trim()
     .slice(0, 120);
+}
+
+export function sanitizeLobbyNumber(
+  raw: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
 }
 
 export interface OnlineTransport {

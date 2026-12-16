@@ -451,7 +451,7 @@ export const SettingsPanel: React.FC<PanelProps> = ({ settings, onChange }) => {
             <strong className="text-amber-300">{padLabels.special}:</strong> Shop (at Base)
           </span>
           <span>
-            <strong className="text-white">D-Pad:</strong> Cam · Skill · Mute · Sort
+            <strong className="text-white">D-Pad:</strong> Cam · Mute · Sort
           </span>
         </div>
       </div>

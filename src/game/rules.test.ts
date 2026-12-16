@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BUILTIN_KITS, formatCustomKitTagline } from './kits';
+import { BUILTIN_KITS, STANDARD_KIT } from './kits';
 import { BASE_Y, buildArenaMap, voxelKey } from './map';
 import {
   applyActorJump,
@@ -22,7 +22,6 @@ import {
   swapHotbarSlots,
 } from './rules';
 import { purchaseShopItem, purchaseTeamTrap, purchaseTeamUpgrade, SHOP_ITEMS } from './shop';
-import type { KitConfig } from './types';
 
 test('arena map spawns 5 teams with 2-block beds and generators', () => {
   const arena = buildArenaMap();
@@ -48,63 +47,44 @@ test('arena map spawns 5 teams with 2-block beds and generators', () => {
   assert.ok(arena.generators.length >= 15);
 });
 
-test('lobby includes Warrior, Builder, and Archer kits with unique starters and passives', () => {
+test('all players spawn with equal Standard Bed Brawl gear and no combat kits', () => {
   const arena = buildArenaMap();
-  const warrior = BUILTIN_KITS.find((k) => k.id === 'warrior');
-  const builder = BUILTIN_KITS.find((k) => k.id === 'builder');
-  const archer = BUILTIN_KITS.find((k) => k.id === 'archer');
-  assert.ok(warrior && builder && archer);
+  assert.equal(BUILTIN_KITS.length, 1);
+  assert.equal(STANDARD_KIT.id, 'standard');
+  assert.equal(STANDARD_KIT.passive, 'none');
+  assert.equal(STANDARD_KIT.active, 'none');
 
-  const wActor = createActorFromKit('w', 'Warrior', 'red', true, warrior, arena.teams.red.spawnTile);
-  assert.equal(wActor.swordTier, 'stone');
+  const p1 = createActorFromKit('p1', 'RedHero', 'red', true, STANDARD_KIT, arena.teams.red.spawnTile);
+  const p2 = createActorFromKit('p2', 'BlueHero', 'blue', false, STANDARD_KIT, arena.teams.blue.spawnTile);
 
-  const bActor = createActorFromKit('b', 'Builder', 'red', true, builder, arena.teams.red.spawnTile);
-  assert.equal(bActor.pickTier, 'stone');
-  assert.equal(bActor.hotbar.find((s) => s?.kind === 'block_wool')?.count, 32);
-
-  const aActor = createActorFromKit('a', 'Archer', 'red', true, archer, arena.teams.red.spawnTile);
-  assert.ok(aActor.hotbar.some((s) => s?.kind === 'void_bow'));
-  assert.equal(aActor.hotbar.find((s) => s?.kind === 'arrow')?.count, 16);
-  assert.equal(aActor.hotbar.find((s) => s?.kind === 'block_wool')?.count, 16);
-  assert.ok(computeBowDamage(aActor) > computeBowDamage(wActor));
+  assert.equal(p1.maxHp, 100);
+  assert.equal(p2.maxHp, 100);
+  assert.equal(p1.swordTier, 'wood');
+  assert.equal(p2.swordTier, 'wood');
+  assert.equal(p1.armorTier, 'leather');
+  assert.equal(p1.hotbar.find((s) => s?.kind === 'block_wool')?.count, 8);
+  assert.equal(p2.hotbar.find((s) => s?.kind === 'block_wool')?.count, 8);
+  assert.equal(p1.kitCooldown, 0);
+  assert.equal(computeBowDamage(p1), computeBowDamage(p2));
 });
 
-test('custom kit configuration applies passives and starter loadout', () => {
-  const customKit: KitConfig = {
-    id: 'custom_test',
-    name: 'Sky Warden',
-    tagline: formatCustomKitTagline('bulk_builder', 'instant_bridge'),
-    accentColor: '#06b6d4',
-    iconKey: 'crown',
-    passive: 'bulk_builder',
-    active: 'instant_bridge',
-    starter: 'builder_pack',
-    isCustom: true,
-  };
+test('Hypixel shop handles tiered tools, blocks, and sword upgrades with equal gear', () => {
   const arena = buildArenaMap();
-  const actor = createActorFromKit('p1', 'Player', 'red', true, customKit, arena.teams.red.spawnTile);
-  assert.equal(actor.pickTier, 'stone');
-  const woolSlot = actor.hotbar.find((s) => s?.kind === 'block_wool');
-  assert.ok(woolSlot);
-  assert.equal(woolSlot.count, 32); // 24 + bulk_builder bonus
-});
-
-test('Hypixel shop handles tiered tools, bulk_builder blocks, and sword upgrades', () => {
-  const arena = buildArenaMap();
-  const builderKit = BUILTIN_KITS.find((k) => k.id === 'builder')!;
-  const actor = createActorFromKit('p1', 'Player', 'red', true, builderKit, arena.teams.red.spawnTile);
+  const actor = createActorFromKit('p1', 'Player', 'red', true, STANDARD_KIT, arena.teams.red.spawnTile);
   actor.wallet.iron = 60;
   actor.wallet.gold = 20;
 
   const woolItem = SHOP_ITEMS.find((i) => i.id === 'wool_16')!;
   const prevWool = actor.hotbar.find((s) => s?.kind === 'block_wool')!.count;
   assert.equal(purchaseShopItem(actor, woolItem).ok, true);
-  assert.equal(actor.hotbar.find((s) => s?.kind === 'block_wool')!.count, prevWool + 20);
+  assert.equal(actor.hotbar.find((s) => s?.kind === 'block_wool')!.count, prevWool + 16);
 
-  // Pickaxe starts at stone for Builder -> next upgrade is Iron Pickaxe (3 Gold)
+  // Pickaxe starts at none -> Wood Pickaxe (10 Iron) -> Stone Pickaxe (10 Iron)
   const pickUpgrade = SHOP_ITEMS.find((i) => i.id === 'pickaxe_upgrade')!;
   assert.equal(purchaseShopItem(actor, pickUpgrade).ok, true);
-  assert.equal(actor.pickTier, 'iron');
+  assert.equal(actor.pickTier, 'wood');
+  assert.equal(purchaseShopItem(actor, pickUpgrade).ok, true);
+  assert.equal(actor.pickTier, 'stone');
 
   // Axe starts at none -> Wood Axe (10 Iron)
   const axeUpgrade = SHOP_ITEMS.find((i) => i.id === 'axe_upgrade')!;
@@ -167,8 +147,8 @@ test('3D voxel stacking allows multi-layer bed cover and void bridge placement',
 
 test('bed destruction, Hypixel tool downgrades on death, final kills, and victory', () => {
   const arena = buildArenaMap();
-  const p1 = createActorFromKit('p1', 'Red', 'red', true, BUILTIN_KITS[0], arena.teams.red.spawnTile);
-  const blue = createActorFromKit('b1', 'Blue', 'blue', false, BUILTIN_KITS[1], arena.teams.blue.spawnTile);
+  const p1 = createActorFromKit('p1', 'Red', 'red', true, STANDARD_KIT, arena.teams.red.spawnTile);
+  const blue = createActorFromKit('b1', 'Blue', 'blue', false, STANDARD_KIT, arena.teams.blue.spawnTile);
   blue.swordTier = 'diamond';
   blue.pickTier = 'diamond';
   blue.invulnTimer = 0;
@@ -196,8 +176,8 @@ test('bed destruction, Hypixel tool downgrades on death, final kills, and victor
 
 test('critical hits, blocking, mining tools, and progression events work accurately', () => {
   const arena = buildArenaMap();
-  const attacker = createActorFromKit('p1', 'Red', 'red', true, BUILTIN_KITS[0], arena.teams.red.spawnTile);
-  const defender = createActorFromKit('b1', 'Blue', 'blue', false, BUILTIN_KITS[5], arena.teams.blue.spawnTile);
+  const attacker = createActorFromKit('p1', 'Red', 'red', true, STANDARD_KIT, arena.teams.red.spawnTile);
+  const defender = createActorFromKit('b1', 'Blue', 'blue', false, STANDARD_KIT, arena.teams.blue.spawnTile);
   defender.invulnTimer = 0;
 
   const normalDmg = computeMeleeDamage(attacker, defender, arena.teams.red, arena.teams.blue);
@@ -220,30 +200,51 @@ test('critical hits, blocking, mining tools, and progression events work accurat
   assert.equal(getMatchProgression(500).bedsGone, true);
 });
 
-test('kits require coins to unlock and match outcomes award coins', async () => {
-  const { computeMatchCoinReward, isKitUnlocked, unlockKitWithCoins } = await import('./kits');
-  const warrior = BUILTIN_KITS.find((k) => k.id === 'warrior')!;
-  const builder = BUILTIN_KITS.find((k) => k.id === 'builder')!;
-  const archer = BUILTIN_KITS.find((k) => k.id === 'archer')!;
+test('cosmetics require Coins or Gems to unlock, block unowned equips, and match outcomes award Coins & Gems', async () => {
+  const {
+    DEFAULT_UNLOCKED_COSMETICS,
+    isCosmeticOwned,
+    sanitizeAvatarWithOwnership,
+    unlockCosmeticWithCoins,
+    unlockCosmeticWithGems,
+  } = await import('./avatar');
+  const { computeMatchCoinReward } = await import('./kits');
 
-  assert.equal(isKitUnlocked(warrior, ['warrior']), true);
-  assert.equal(isKitUnlocked(builder, ['warrior']), false);
-  assert.equal(isKitUnlocked(archer, ['warrior']), false);
+  assert.equal(isCosmeticOwned('hairStyle', 'classic', DEFAULT_UNLOCKED_COSMETICS), true);
+  assert.equal(isCosmeticOwned('hairStyle', 'swept', DEFAULT_UNLOCKED_COSMETICS), false);
+  assert.equal(isCosmeticOwned('accessory', 'crown', DEFAULT_UNLOCKED_COSMETICS), false);
 
-  // Not enough coins for Archer (150) when starting at 100
-  const failArcher = unlockKitWithCoins(archer, 100, ['warrior']);
-  assert.equal(failArcher.ok, false);
-  assert.equal(failArcher.coins, 100);
+  // Not enough coins for Gold Crown (250) when starting at 100
+  const failCrown = unlockCosmeticWithCoins('accessory:crown', 100, DEFAULT_UNLOCKED_COSMETICS);
+  assert.equal(failCrown.ok, false);
+  assert.equal(failCrown.coins, 100);
 
-  // Enough coins for Builder (100)
-  const buyBuilder = unlockKitWithCoins(builder, 100, ['warrior']);
-  assert.equal(buyBuilder.ok, true);
-  assert.equal(buyBuilder.coins, 0);
-  assert.equal(isKitUnlocked(builder, buyBuilder.unlockedIds), true);
+  // Enough coins for Side Swept (80)
+  const buySwept = unlockCosmeticWithCoins('hairStyle:swept', 100, DEFAULT_UNLOCKED_COSMETICS);
+  assert.equal(buySwept.ok, true);
+  assert.equal(buySwept.coins, 20);
+  assert.equal(isCosmeticOwned('hairStyle', 'swept', buySwept.unlockedIds), true);
+
+  // Gems can unlock Ninja Band (14g)
+  const buyBand = unlockCosmeticWithGems('accessory:headband', 25, buySwept.unlockedIds);
+  assert.equal(buyBand.ok, true);
+  assert.equal(buyBand.gems, 11);
+  assert.equal(isCosmeticOwned('accessory', 'headband', buyBand.unlockedIds), true);
+
+  // Unowned cosmetics are stripped on save/sanitize while owned cosmetics persist
+  const safeAvatar = sanitizeAvatarWithOwnership(
+    { hairStyle: 'swept', accessory: 'crown', outfit: 'cyber', cape: 'void' },
+    buyBand.unlockedIds,
+  );
+  assert.equal(safeAvatar.hairStyle, 'swept');
+  assert.equal(safeAvatar.accessory, 'none');
+  assert.equal(safeAvatar.outfit, 'tunic');
+  assert.equal(safeAvatar.cape, 'none');
 
   // Match reward calculation
   const reward = computeMatchCoinReward({ kills: 3, finalKills: 2, bedsBroken: 2 }, 'victory');
   assert.equal(reward.total, 45 + 50 + 100 + 25 + 100);
+  assert.ok(reward.gemsEarned > 0);
 });
 
 test('Minecraft voxel item geometry and animations work for swords, tools, bow, and consumables', async () => {
@@ -569,8 +570,8 @@ test('bots keep Steve and Alex skins while getting unique random names without S
 
 test('non-final death resets blocks, bought swords, bows, and consumables while keeping permanent armor', () => {
   const arena = buildArenaMap('solo');
-  const killer = createActorFromKit('k', 'Killer', 'blue', false, BUILTIN_KITS[1], arena.teams.blue.spawnTile);
-  const victim = createActorFromKit('v', 'Builder', 'red', true, BUILTIN_KITS[1], arena.teams.red.spawnTile);
+  const killer = createActorFromKit('k', 'Killer', 'blue', false, STANDARD_KIT, arena.teams.blue.spawnTile);
+  const victim = createActorFromKit('v', 'Builder', 'red', true, STANDARD_KIT, arena.teams.red.spawnTile);
 
   victim.wallet = { iron: 24, gold: 12, diamond: 3, emerald: 1 };
   victim.armorTier = 'iron';
@@ -665,9 +666,9 @@ test('1v1v1v1v1, 2v2v2v2v2, 3v3v3v3v3, and 4v4v4v4v4 modes scale 5-team pentagon
   }
 
   // Multi-teammate elimination check across 5 teams
-  const red1 = createActorFromKit('r1', 'Red 1', 'red', true, BUILTIN_KITS[0], m2.teams.red.spawnTile, m2.centerX, m2.centerZ);
-  const red2 = createActorFromKit('r2', 'Red 2', 'red', false, BUILTIN_KITS[1], m2.teams.red.spawnTile, m2.centerX, m2.centerZ);
-  const blue1 = createActorFromKit('b1', 'Blue 1', 'blue', false, BUILTIN_KITS[0], m2.teams.blue.spawnTile, m2.centerX, m2.centerZ);
+  const red1 = createActorFromKit('r1', 'Red 1', 'red', true, STANDARD_KIT, m2.teams.red.spawnTile, m2.centerX, m2.centerZ);
+  const red2 = createActorFromKit('r2', 'Red 2', 'red', false, STANDARD_KIT, m2.teams.red.spawnTile, m2.centerX, m2.centerZ);
+  const blue1 = createActorFromKit('b1', 'Blue 1', 'blue', false, STANDARD_KIT, m2.teams.blue.spawnTile, m2.centerX, m2.centerZ);
   const all = [red1, red2, blue1];
 
   destroyBed(m2.teams, m2.voxels, 'red');
@@ -859,7 +860,7 @@ test('settings sanitization, keybind collision swapping, reserved key guard, and
     brightness: 3.5,
     keybinds: {
       inventory: 'Digit1', // reserved -> reverts
-      ability: 'KeyN',
+      altUse: 'KeyN',
       camera: 'KeyN', // duplicate -> second reverts to default F5
     },
   });
@@ -871,19 +872,19 @@ test('settings sanitization, keybind collision swapping, reserved key guard, and
   assert.equal(sanitizeSettings({ brightness: 0.1 }).brightness, 0.5);
   assert.equal(sanitizeSettings({ brightness: 1.25 }).brightness, 1.25);
   assert.equal(clean.keybinds.inventory, 'KeyT');
-  assert.equal(clean.keybinds.ability, 'KeyN');
+  assert.equal(clean.keybinds.altUse, 'KeyN');
   assert.equal(clean.keybinds.camera, 'F5');
 
   // Rebinding to a key used by another action swaps them cleanly
-  const swapped = rebindAction(DEFAULT_SETTINGS, 'inventory', 'KeyQ');
-  assert.equal(swapped.keybinds.inventory, 'KeyQ');
-  assert.equal(swapped.keybinds.ability, 'KeyT');
+  const swapped = rebindAction(DEFAULT_SETTINGS, 'inventory', 'KeyF');
+  assert.equal(swapped.keybinds.inventory, 'KeyF');
+  assert.equal(swapped.keybinds.altUse, 'KeyT');
 
   // Reserved keys (Escape, Digit1..9) cannot be bound
   const blocked = rebindAction(DEFAULT_SETTINGS, 'inventory', 'Escape');
   assert.equal(blocked.keybinds.inventory, 'KeyT');
-  const blockedDigit = rebindAction(DEFAULT_SETTINGS, 'ability', 'Digit4');
-  assert.equal(blockedDigit.keybinds.ability, 'KeyQ');
+  const blockedDigit = rebindAction(DEFAULT_SETTINGS, 'altUse', 'Digit4');
+  assert.equal(blockedDigit.keybinds.altUse, 'KeyF');
 });
 
 test('isActorAtAnyBase restricts shop and upgrades to active base islands while alive', async () => {
@@ -1751,7 +1752,7 @@ test('voxel line-of-sight blocks melee hits through solid walls and floors while
   assert.equal(hasActorMeleeLineOfSight(voxels, attacker, upperTarget, 24, 24), false);
 });
 
-test('buildLobbyMap creates walkable Skyforge Hub with all 5 Mode Masters, Portal, and side stations', async () => {
+test('buildLobbyMap creates walkable villager-free Skyforge Hub with open-courtyard Leaderboard and Portal', async () => {
   const { buildLobbyMap } = await import('./map');
   const { findClosestLobbyStation } = await import('./rules');
 
@@ -1779,20 +1780,34 @@ test('buildLobbyMap creates walkable Skyforge Hub with all 5 Mode Masters, Porta
       false,
     );
 
-    // All 5 GameModes + Hub stations + Play Portal present
-    const modes = lobby.stations
-      .filter((s): s is typeof s & { action: { kind: 'mode'; mode: import('./types').GameMode } } => s.action.kind === 'mode')
-      .map((s) => s.action.mode);
-    assert.deepEqual(modes.sort(), ['1v1', '2v2', '3v3', '4v4', 'solo']);
-
+    // Zero villager NPCs in the castle lobby; only non-villager stations exist
+    assert.equal(lobby.stations.length, 4);
     const kinds = new Set(lobby.stations.map((s) => s.action.kind));
-    assert.ok(kinds.has('kits'));
-    assert.ok(kinds.has('map_cycle'));
-    assert.ok(kinds.has('online'));
-    assert.ok(kinds.has('avatar'));
-    assert.ok(kinds.has('rank'));
-    assert.ok(kinds.has('admin'));
-    assert.ok(kinds.has('portal'));
+    assert.deepEqual([...kinds].sort(), ['codes', 'crates', 'portal', 'rank']);
+    assert.ok(
+      lobby.stations.every(
+        (s) =>
+          s.npcRole === 'chest' ||
+          s.npcRole === 'gift' ||
+          s.npcRole === 'leaderboard' ||
+          s.npcRole === 'portal',
+      ),
+    );
+
+    // Leaderboard monument is freestanding in open courtyard (far from west/east castle walls x=3,31)
+    const leaderboardStation = lobby.stations.find((s) => s.npcRole === 'leaderboard')!;
+    assert.ok(leaderboardStation);
+    assert.ok(leaderboardStation.x >= 10 && leaderboardStation.x <= 15);
+    assert.ok(leaderboardStation.z >= 10 && leaderboardStation.z <= 16);
+    const lbTileX = Math.floor(leaderboardStation.x);
+    const lbTileZ = Math.floor(leaderboardStation.z);
+    for (let dx = -2; dx <= 2; dx++) {
+      assert.equal(
+        lobby.voxels.has(voxelKey(lbTileX + dx, BASE_Y, lbTileZ)),
+        false,
+        `Leaderboard tile (${lbTileX + dx}, ${lbTileZ}) must be clear of castle wall blocks`,
+      );
+    }
 
     // Castle Interior Great Hall perimeter walls, stained glass, roof & chandeliers
     assert.equal(lobby.voxels.get(voxelKey(3, BASE_Y + 2, 17))?.kind, 'stone_bricks');
@@ -1834,16 +1849,14 @@ test('buildLobbyMap creates walkable Skyforge Hub with all 5 Mode Masters, Porta
       assert.equal(blk.protectedMap, true);
     }
 
-    // Proximity finder detects Solo station and Play Portal cleanly
-    const soloStation = lobby.stations.find(
-      (s) => s.action.kind === 'mode' && s.action.mode === 'solo',
-    )!;
+    // Proximity finder detects Play Portal and Leaderboard cleanly
+    const portalStation = lobby.stations.find((s) => s.action.kind === 'portal')!;
     assert.equal(
-      findClosestLobbyStation(soloStation.x + 0.8, soloStation.y, soloStation.z + 0.8, lobby.stations)?.id,
-      soloStation.id,
+      findClosestLobbyStation(portalStation.x + 0.8, portalStation.y, portalStation.z + 0.8, lobby.stations)?.id,
+      portalStation.id,
     );
     assert.equal(
-      findClosestLobbyStation(soloStation.x, soloStation.y + 5, soloStation.z, lobby.stations),
+      findClosestLobbyStation(portalStation.x, portalStation.y + 5, portalStation.z, lobby.stations),
       null,
     );
     assert.equal(
@@ -1853,7 +1866,7 @@ test('buildLobbyMap creates walkable Skyforge Hub with all 5 Mode Masters, Porta
   }
 });
 
-test('PrivilegeRole permissions, castle build edit sanitization, builder hotbar, and ban list rules work accurately', async () => {
+test('PrivilegeRole permissions, Owner-only email check, builder hotbar, and email/name ban list rules work accurately', async () => {
   const {
     banPlayerInList,
     canRoleAdminBan,
@@ -1861,15 +1874,23 @@ test('PrivilegeRole permissions, castle build edit sanitization, builder hotbar,
     canRoleManageServer,
     CASTLE_BUILDER_SLOTS,
     createCastleBuilderHotbar,
+    isOwnerEmail,
+    isPlayerBanned,
     isPlayerNameBanned,
+    OWNER_EMAIL,
     sanitizeCastleBuildEdits,
     sanitizePrivilegeRole,
     unbanPlayerInList,
   } = await import('./admin');
   const { blockKindFromSlot } = await import('./rules');
 
-  // Role defaults to owner and maps permissions strictly
-  assert.equal(sanitizePrivilegeRole('unknown_role'), 'owner');
+  // Unknown/default role defaults strictly to player; only OWNER_EMAIL holds owner status
+  assert.equal(sanitizePrivilegeRole('unknown_role'), 'player');
+  assert.equal(isOwnerEmail(OWNER_EMAIL), true);
+  assert.equal(isOwnerEmail('  ALHARETH.SULTAN@AYATAMPA.COM  '), true);
+  assert.equal(isOwnerEmail('random@gmail.com'), false);
+  assert.equal(isOwnerEmail(null), false);
+
   assert.equal(canRoleBuildLobby('owner'), true);
   assert.equal(canRoleAdminBan('owner'), true);
   assert.equal(canRoleManageServer('owner'), true);
@@ -1907,9 +1928,11 @@ test('PrivilegeRole permissions, castle build edit sanitization, builder hotbar,
     '15,7,20': null,
   });
 
-  // Ban list case-insensitive matching, deduplication, and unbanning
-  let bans = banPlayerInList([], 'RogueBot', 'Griefing Castle', 'Owner', 1000);
+  // Ban list matches by name or email, prevents banning the Owner, and unbans cleanly
+  let bans = banPlayerInList([], 'RogueBot', 'Griefing Castle', 'Owner', 1000, 'rogue@example.com');
   assert.equal(isPlayerNameBanned('roguebot', bans), true);
+  assert.equal(isPlayerBanned('AltAccount', 'ROGUE@example.com', bans), true);
+  assert.equal(isPlayerBanned('Owner', OWNER_EMAIL, bans), false);
   assert.equal(isPlayerNameBanned('FriendlyKnight', bans), false);
 
   bans = banPlayerInList(bans, 'roguebot', 'Updated reason', 'Admin', 2000);
@@ -1921,7 +1944,371 @@ test('PrivilegeRole permissions, castle build edit sanitization, builder hotbar,
   assert.equal(isPlayerNameBanned('RogueBot', bans), false);
 });
 
+test('Bed Brawl secret codes, Gems currency, crates, and Cosmetics Shop work cleanly', async () => {
+  const {
+    COSMETIC_CATALOG,
+    DEFAULT_UNLOCKED_COSMETICS,
+    unlockCosmeticWithGems,
+  } = await import('./avatar');
+  const {
+    buildLobbyLeaderboardEntries,
+    claimDailyCrate,
+    createOwnerSecretCode,
+    DEFAULT_REWARDS_STATE,
+    deleteOwnerSecretCode,
+    openCrateRoll,
+    redeemPromoCode,
+  } = await import('./rewards');
+  const { DEFAULT_RANK_PROFILE } = await import('./rank');
+  const { computeMatchCoinReward } = await import('./kits');
 
+  // 0. Equal kit + Gems match rewards + cosmetic unlocking
+  assert.equal(BUILTIN_KITS.length, 1);
+  const rewardBreakdown = computeMatchCoinReward(
+    { kills: 2, finalKills: 1, bedsBroken: 1 },
+    'victory',
+  );
+  assert.ok(rewardBreakdown.gemsEarned >= 8);
+
+  const failedGemUnlock = unlockCosmeticWithGems('accessory:crown', 10, DEFAULT_UNLOCKED_COSMETICS);
+  assert.equal(failedGemUnlock.ok, false);
+  const okGemUnlock = unlockCosmeticWithGems('accessory:crown', 50, DEFAULT_UNLOCKED_COSMETICS);
+  assert.equal(okGemUnlock.ok, true);
+  assert.equal(okGemUnlock.gems, 10);
+  assert.ok(okGemUnlock.unlockedIds.includes('accessory:crown'));
+
+  // 1. Secret code creation (Owner) + redemption grants Coins, Gems & Crates and blocks duplicates
+  const okRedeem = redeemPromoCode(DEFAULT_REWARDS_STATE, '  legend  ');
+  assert.equal(okRedeem.ok, true);
+  assert.equal(okRedeem.coinsGranted, 500);
+  assert.equal(okRedeem.gemsGranted, 35);
+  assert.equal(okRedeem.cratesGranted, 1);
+  assert.equal(okRedeem.state.crateTickets, 2);
+
+  const createdCustom = createOwnerSecretCode([], 'vip777', 400, 30, 1);
+  assert.equal(createdCustom.ok, true);
+  const customRedeem = redeemPromoCode(okRedeem.state, 'VIP777', createdCustom.codes);
+  assert.equal(customRedeem.ok, true);
+  assert.equal(customRedeem.coinsGranted, 400);
+  assert.equal(customRedeem.gemsGranted, 30);
+  const afterDelete = deleteOwnerSecretCode(createdCustom.codes, 'VIP777');
+  assert.equal(afterDelete.length, 0);
+
+  const dupRedeem = redeemPromoCode(okRedeem.state, 'LEGEND');
+  assert.equal(dupRedeem.ok, false);
+
+  const badRedeem = redeemPromoCode(okRedeem.state, 'NOT_A_CODE');
+  assert.equal(badRedeem.ok, false);
+
+  // 2. Daily Royal Chest awards coins + gems + ticket and enforces 12h cooldown
+  const daily1 = claimDailyCrate(okRedeem.state, 1_000_000);
+  assert.equal(daily1.ok, true);
+  assert.equal(daily1.coinsGranted, 100);
+  assert.equal(daily1.gemsGranted, 10);
+  assert.equal(daily1.state.crateTickets, 3);
+  const dailyBlocked = claimDailyCrate(daily1.state, 1_000_000 + 60_000);
+  assert.equal(dailyBlocked.ok, false);
+
+  // 3. Lucky & Mythic Crates spend ticket / coins / gems cleanly and drop Cosmetics
+  const cosmeticUnlock = openCrateRoll(
+    'lucky',
+    600,
+    DEFAULT_UNLOCKED_COSMETICS,
+    daily1.state,
+    COSMETIC_CATALOG,
+    () => 0.05,
+  );
+  assert.equal(cosmeticUnlock.ok, true);
+  assert.equal(cosmeticUnlock.usedTicket, true);
+  assert.equal(cosmeticUnlock.coinsSpent, 0);
+  assert.ok(cosmeticUnlock.unlockedCosmetic);
+  assert.ok(cosmeticUnlock.gemsWon > 0);
+  assert.ok(cosmeticUnlock.nextUnlockedIds.includes(cosmeticUnlock.unlockedCosmetic!.id));
+  assert.equal(cosmeticUnlock.nextState.crateTickets, 2);
+
+  const gemRoll = openCrateRoll(
+    'mythic',
+    0,
+    DEFAULT_UNLOCKED_COSMETICS,
+    cosmeticUnlock.nextState,
+    COSMETIC_CATALOG,
+    () => 0.85,
+    { gems: 40, payWith: 'gems' },
+  );
+  assert.equal(gemRoll.ok, true);
+  assert.equal(gemRoll.gemsSpent, 35);
+  assert.equal(gemRoll.nextGems, 40 - 35 + gemRoll.gemsWon);
+
+  // 4. Leaderboard includes player sorted accurately by wins and RP
+  const board = buildLobbyLeaderboardEntries(
+    { ...DEFAULT_RANK_PROFILE, wins: 50, totalKills: 220, points: 1400 },
+    'BedChampion',
+  );
+  const localRow = board.find((r) => r.isLocal);
+  assert.ok(localRow);
+  assert.equal(localRow!.name, 'BedChampion');
+  assert.equal(localRow!.rank, 3);
+});
+
+test('new maps (sakura_dojo, emerald_jungle, cyber_grid), random map helpers, and Castle Lobby coordinate sanitization work cleanly', async () => {
+  const {
+    getNextMapChoice,
+    MAP_THEME_ORDER,
+    MAP_THEMES,
+    pickRandomMapTheme,
+    resolveMapTheme,
+  } = await import('./map');
+  const { sanitizeLobbyNumber } = await import('./netProtocol');
+
+  assert.equal(MAP_THEME_ORDER.length, 8);
+  for (const newId of ['sakura_dojo', 'emerald_jungle', 'cyber_grid'] as const) {
+    assert.ok(MAP_THEME_ORDER.includes(newId));
+    assert.ok(MAP_THEMES[newId]);
+    const arena = buildArenaMap('solo', newId);
+    assert.equal(arena.mapTheme, newId);
+    assert.equal(arena.mapName, MAP_THEMES[newId].name);
+  }
+
+  // getNextMapChoice cycles random -> skyforge -> ... -> cyber_grid -> random
+  let choice = getNextMapChoice('random');
+  assert.equal(choice, MAP_THEME_ORDER[0]);
+  for (let i = 1; i < MAP_THEME_ORDER.length; i++) {
+    choice = getNextMapChoice(choice);
+    assert.equal(choice, MAP_THEME_ORDER[i]);
+  }
+  assert.equal(getNextMapChoice(choice), 'random');
+
+  // resolveMapTheme honors pinned maps and picks a random non-repeating map for 'random'
+  assert.equal(resolveMapTheme('cyber_grid', () => 0, 'cyber_grid'), 'cyber_grid');
+  const firstPicked = pickRandomMapTheme(() => 0);
+  assert.equal(firstPicked, MAP_THEME_ORDER[0]);
+  const nonRepeat = pickRandomMapTheme(() => 0, MAP_THEME_ORDER[0]);
+  assert.notEqual(nonRepeat, MAP_THEME_ORDER[0]);
+  assert.ok(MAP_THEME_ORDER.includes(resolveMapTheme('random', () => 0.99)));
+
+  // Castle Lobby coordinate sanitizer clamps outliers and handles NaN/undefined safely
+  assert.equal(sanitizeLobbyNumber(18.5, -8, 44, 17.5), 18.5);
+  assert.equal(sanitizeLobbyNumber(-500, -8, 44, 17.5), -8);
+  assert.equal(sanitizeLobbyNumber(999, -8, 44, 17.5), 44);
+  assert.equal(sanitizeLobbyNumber('not-a-number', -8, 44, 17.5), 17.5);
+  assert.equal(sanitizeLobbyNumber(Infinity, -8, 44, 17.5), 17.5);
+});
+
+test('Google account helpers sanitize names, merge cloud/local progression, and format Firebase auth errors', async () => {
+  const {
+    formatFirebaseAuthError,
+    mergeCloudAndLocalSnapshot,
+    sanitizeDisplayNameForGame,
+  } = await import('./account');
+  const { DEFAULT_AVATAR } = await import('./avatar');
+  const { DEFAULT_RANK_PROFILE } = await import('./rank');
+  const { DEFAULT_REWARDS_STATE } = await import('./rewards');
+
+  // Name sanitization handles long names, empty names, and email fallback
+  assert.equal(sanitizeDisplayNameForGame('Alhareth Sultan Super Long', 'test@example.com'), 'Alhareth Sultan');
+  assert.equal(sanitizeDisplayNameForGame('', 'skylegend99@gmail.com'), 'skylegend99');
+  assert.equal(sanitizeDisplayNameForGame(null, null), 'SkyPlayer');
+
+  // Cloud + local merge preserves unlocked cosmetics, redeemed codes, and highest currency/rank stats
+  const local = {
+    playerName: 'SkyPlayer',
+    coins: 200,
+    gems: 40,
+    unlockedCosmetics: ['hairStyle:swept'],
+    rankProfile: { ...DEFAULT_RANK_PROFILE, wins: 3, points: 140 },
+    rewardsState: { ...DEFAULT_REWARDS_STATE, redeemedCodes: ['BEDBRAWL'], crateTickets: 1 },
+    avatar: DEFAULT_AVATAR,
+    updatedAt: 1000,
+  };
+  const cloud = {
+    playerName: 'LegendUser',
+    coins: 550,
+    gems: 15,
+    unlockedCosmetics: ['accessory:crown'],
+    rankProfile: { ...DEFAULT_RANK_PROFILE, wins: 8, points: 320, totalKills: 25 },
+    rewardsState: { ...DEFAULT_REWARDS_STATE, redeemedCodes: ['LEGEND'], crateTickets: 2 },
+    avatar: DEFAULT_AVATAR,
+    updatedAt: 2000,
+  };
+
+  const merged = mergeCloudAndLocalSnapshot(local, cloud);
+  assert.equal(merged.playerName, 'LegendUser');
+  assert.equal(merged.coins, 550);
+  assert.equal(merged.gems, 40);
+  assert.ok(merged.unlockedCosmetics.includes('hairStyle:swept'));
+  assert.ok(merged.unlockedCosmetics.includes('accessory:crown'));
+  assert.equal(merged.rankProfile.wins, 8);
+  assert.equal(merged.rankProfile.points, 320);
+  assert.equal(merged.rankProfile.totalKills, 25);
+  assert.ok(merged.rewardsState.redeemedCodes.includes('BEDBRAWL'));
+  assert.ok(merged.rewardsState.redeemedCodes.includes('LEGEND'));
+
+  // Auth error formatter surfaces domain-authorization instructions cleanly
+  const domainErr = formatFirebaseAuthError(
+    { code: 'auth/unauthorized-domain', message: 'Firebase: Error (auth/unauthorized-domain).' },
+    'ais-dev-demo.run.app',
+  );
+  assert.equal(domainErr.needsDomainAuth, true);
+  assert.equal(domainErr.domainToAuthorize, 'ais-dev-demo.run.app');
+  assert.match(domainErr.message, /Authorized domains/i);
+
+  const popupErr = formatFirebaseAuthError({ code: 'auth/popup-blocked' }, 'localhost');
+  assert.equal(popupErr.needsDomainAuth, false);
+  assert.match(popupErr.message, /pop-up/i);
+});
+
+test('cross-device invite URL parsing and server secret code sync helpers work cleanly', async () => {
+  const { extractRoomCodeInput } = await import('./netProtocol');
+  const {
+    applyServerRedeemedCode,
+    DEFAULT_REWARDS_STATE,
+    mergePromoCodeLists,
+    sanitizePromoCodeList,
+  } = await import('./rewards');
+
+  // 1. Pasting a full invite URL or raw code extracts normalized 5-6 char room code
+  assert.equal(
+    extractRoomCodeInput('https://ais-dev-demo.run.app/?room=sky42'),
+    'SKY42',
+  );
+  assert.equal(
+    extractRoomCodeInput('https://bedwars.example.com/play?foo=1&room=AB9CD&mode=1v1'),
+    'AB9CD',
+  );
+  assert.equal(extractRoomCodeInput('  k7-p2m!  '), 'K7P2M');
+  assert.equal(extractRoomCodeInput(''), '');
+
+  // 2. Server promo code sanitization strips invalid, built-in, zero-reward, or duplicate entries
+  const sanitized = sanitizePromoCodeList([
+    { code: ' vip777 ', coins: 300, gems: 25, crates: 1, label: 'VIP Drop' },
+    { code: 'LEGEND', coins: 999, gems: 999, crates: 5 }, // collides with built-in PROMO_CODES
+    { code: 'A', coins: 100, gems: 0, crates: 0 }, // too short (<3)
+    { code: 'ZERO', coins: 0, gems: 0, crates: 0 }, // no rewards
+    { code: 'vip777', coins: 10, gems: 0, crates: 0 }, // duplicate
+  ]);
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].code, 'VIP777');
+  assert.equal(sanitized[0].coins, 300);
+  assert.equal(sanitized[0].isCustom, true);
+
+  // 3. Merging server + local Owner code lists prefers primary and keeps unique custom codes
+  const merged = mergePromoCodeLists(
+    [{ code: 'VIP777', coins: 500, gems: 40, crates: 2, label: 'Updated VIP', isCustom: true }],
+    [
+      { code: 'VIP777', coins: 300, gems: 25, crates: 1, label: 'Old VIP', isCustom: true },
+      { code: 'FRIENDS99', coins: 150, gems: 10, crates: 0, label: 'Friends', isCustom: true },
+    ],
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find((c) => c.code === 'VIP777')?.coins, 500);
+  assert.equal(merged.find((c) => c.code === 'FRIENDS99')?.coins, 150);
+
+  // 4. Server-confirmed code redemption applies crates/code once and blocks duplicate apply
+  const firstApply = applyServerRedeemedCode(DEFAULT_REWARDS_STATE, 'vip777', 2);
+  assert.equal(firstApply.applied, true);
+  assert.equal(firstApply.state.crateTickets, DEFAULT_REWARDS_STATE.crateTickets + 2);
+  assert.ok(firstApply.state.redeemedCodes.includes('VIP777'));
+
+  const dupApply = applyServerRedeemedCode(firstApply.state, 'VIP777', 2);
+  assert.equal(dupApply.applied, false);
+  assert.equal(dupApply.state.crateTickets, firstApply.state.crateTickets);
+});
+
+test('Fortnite-style season levels, match XP breakdown, milestone payouts, and cloud merge work cleanly', async () => {
+  const {
+    applyXpToSeasonProfile,
+    computeMatchXpReward,
+    createDefaultSeasonProfile,
+    getSeasonLevelProgress,
+    PER_LEVEL_COINS,
+    PER_LEVEL_GEMS,
+    SEASON_MILESTONES,
+    xpRequiredForLevelStep,
+  } = await import('./levels');
+  const { mergeCloudAndLocalSnapshot } = await import('./account');
+  const { DEFAULT_AVATAR } = await import('./avatar');
+  const { DEFAULT_RANK_PROFILE } = await import('./rank');
+  const { DEFAULT_REWARDS_STATE } = await import('./rewards');
+
+  // 1. Level progression starts at Level 1 with 0 XP and advances cleanly at exact step boundary
+  const base = createDefaultSeasonProfile();
+  const lvl1 = getSeasonLevelProgress(0);
+  assert.equal(lvl1.level, 1);
+  assert.equal(lvl1.xpIntoLevel, 0);
+  assert.equal(lvl1.xpForNextLevel, xpRequiredForLevelStep(1));
+  assert.equal(lvl1.band.id, 'recruit');
+
+  const exactLvl2 = getSeasonLevelProgress(xpRequiredForLevelStep(1));
+  assert.equal(exactLvl2.level, 2);
+  assert.equal(exactLvl2.xpIntoLevel, 0);
+
+  // 2. Match XP breakdown calculates casual vs ranked (+25%) accurately
+  const stats = { kills: 3, finalKills: 1, bedsBroken: 2, blocksPlaced: 40, deaths: 1 };
+  const casualXp = computeMatchXpReward(stats, 'victory', { ranked: false });
+  assert.equal(casualXp.participationXp, 150);
+  assert.equal(casualXp.victoryXp, 300);
+  assert.equal(casualXp.killsXp, 225);
+  assert.equal(casualXp.finalKillsXp, 120);
+  assert.equal(casualXp.bedsXp, 320);
+  assert.equal(casualXp.rankedBonusXp, 0);
+  assert.equal(casualXp.totalXp, 1115);
+
+  const rankedXp = computeMatchXpReward(stats, 'victory', { ranked: true });
+  assert.equal(rankedXp.rankedBonusXp, Math.round(1115 * 0.25));
+  assert.equal(rankedXp.totalXp, 1115 + rankedXp.rankedBonusXp);
+
+  // 3. Multi-level jump awards per-level Coins/Gems AND Level 2 milestone payout once only
+  const firstGrant = applyXpToSeasonProfile(base, rankedXp.totalXp);
+  assert.ok(firstGrant.newProgress.level >= 3);
+  assert.equal(firstGrant.levelsGained, firstGrant.newProgress.level - 1);
+  const lvl2Milestone = SEASON_MILESTONES.find((m) => m.level === 2)!;
+  assert.equal(firstGrant.unlockedMilestones.length, 1);
+  assert.equal(firstGrant.unlockedMilestones[0].level, 2);
+  assert.equal(
+    firstGrant.coinsAwarded,
+    firstGrant.levelsGained * PER_LEVEL_COINS + lvl2Milestone.coins,
+  );
+  assert.equal(
+    firstGrant.gemsAwarded,
+    firstGrant.levelsGained * PER_LEVEL_GEMS + lvl2Milestone.gems,
+  );
+  assert.equal(firstGrant.crateTicketsAwarded, lvl2Milestone.crateTickets);
+
+  // Small subsequent XP with 0 level gain grants 0 coins/milestones and preserves claimed level 2
+  const secondGrant = applyXpToSeasonProfile(firstGrant.profile, 50);
+  assert.equal(secondGrant.levelsGained, 0);
+  assert.equal(secondGrant.coinsAwarded, 0);
+  assert.equal(secondGrant.unlockedMilestones.length, 0);
+  assert.deepEqual(secondGrant.profile.claimedMilestoneLevels, [2]);
+
+  // 4. Merging cloud & local snapshots retains max XP and union of claimed milestones
+  const merged = mergeCloudAndLocalSnapshot(
+    {
+      playerName: 'LocalPlayer',
+      coins: 100,
+      gems: 10,
+      unlockedCosmetics: [],
+      rankProfile: DEFAULT_RANK_PROFILE,
+      rewardsState: DEFAULT_REWARDS_STATE,
+      seasonProfile: { xp: 600, claimedMilestoneLevels: [2] },
+      avatar: DEFAULT_AVATAR,
+      updatedAt: 100,
+    },
+    {
+      playerName: 'CloudPlayer',
+      coins: 100,
+      gems: 10,
+      unlockedCosmetics: [],
+      rankProfile: DEFAULT_RANK_PROFILE,
+      rewardsState: DEFAULT_REWARDS_STATE,
+      seasonProfile: { xp: 3400, claimedMilestoneLevels: [2, 5] },
+      avatar: DEFAULT_AVATAR,
+      updatedAt: 200,
+    },
+  );
+  assert.equal(merged.seasonProfile?.xp, 3400);
+  assert.deepEqual(merged.seasonProfile?.claimedMilestoneLevels, [2, 5]);
+});
 
 
 

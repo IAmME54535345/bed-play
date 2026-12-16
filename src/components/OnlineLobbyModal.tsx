@@ -1,31 +1,34 @@
 import React, { useEffect, useState } from 'react';
+import type { AuthUserSummary } from '../game/account';
 import type { AvatarConfig } from '../game/avatar';
-import { GAME_MODES, getNextMapTheme, MAP_THEMES } from '../game/map';
+import { GAME_MODES, getNextMapChoice, MAP_THEMES } from '../game/map';
 import type {
   RoomChatMessage,
   RoomStatePayload,
   RoomSummary,
 } from '../game/netProtocol';
-import { normalizeRoomCode } from '../game/netProtocol';
+import { extractRoomCodeInput } from '../game/netProtocol';
 import {
   getRankedWinsRemaining,
   isRankedUnlocked,
   RANKED_REQUIRED_WINS,
   type RankProfile,
 } from '../game/rank';
-import type { GameMode, KitConfig, MapThemeId, TeamId } from '../game/types';
+import type { GameMode, MapChoice, TeamId } from '../game/types';
+import { GoogleGlyph } from './AccountModal';
 import { AvatarMiniBadge } from './AvatarModal';
 
 interface Props {
   playerName: string;
   onChangePlayerName: (name: string) => void;
-  selectedKit: KitConfig;
+  authUser: AuthUserSummary | null;
+  onOpenAccountModal: () => void;
   selectedMode: GameMode;
-  selectedMapTheme: MapThemeId;
+  selectedMapChoice: MapChoice;
   rankProfile: RankProfile;
   isRanked: boolean;
   onSelectMode: (mode: GameMode) => void;
-  onSelectMapTheme: (mapTheme: MapThemeId) => void;
+  onSelectMapTheme: (mapTheme: MapChoice) => void;
   onSelectRanked: (ranked: boolean) => void;
   avatar: AvatarConfig;
   connected: boolean;
@@ -41,7 +44,7 @@ interface Props {
   onRefreshRooms: () => void;
   onLeaveRoom: () => void;
   onSetMode: (mode: GameMode) => void;
-  onSetMapTheme: (mapTheme: MapThemeId) => void;
+  onSetMapTheme: (mapTheme: MapChoice) => void;
   onSetTeam: (team: TeamId) => void;
   onToggleFillBots: (fillWithBots: boolean) => void;
   onSendChat: (text: string) => void;
@@ -62,9 +65,10 @@ const MODE_LIST: GameMode[] = ['1v1', 'solo', '2v2', '3v3', '4v4'];
 export const OnlineLobbyModal: React.FC<Props> = ({
   playerName,
   onChangePlayerName,
-  selectedKit,
+  authUser,
+  onOpenAccountModal,
   selectedMode,
-  selectedMapTheme,
+  selectedMapChoice,
   rankProfile,
   isRanked,
   onSelectMode,
@@ -94,7 +98,7 @@ export const OnlineLobbyModal: React.FC<Props> = ({
   const [joinCode, setJoinCode] = useState('');
   const [fillBots, setFillBots] = useState(true);
   const [chatInput, setChatInput] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copiedKind, setCopiedKind] = useState<'code' | 'link' | null>(null);
 
   useEffect(() => {
     if (!room) {
@@ -102,12 +106,56 @@ export const OnlineLobbyModal: React.FC<Props> = ({
     }
   }, [room, onRefreshRooms]);
 
+  const copyTextSafely = (text: string, kind: 'code' | 'link') => {
+    const done = () => {
+      setCopiedKind(kind);
+      window.setTimeout(() => setCopiedKind((prev) => (prev === kind ? null : prev)), 1800);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .then(done)
+        .catch(() => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            done();
+          } catch {
+            // Ignore clipboard errors
+          }
+        });
+      return;
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      done();
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
+
+  const handleCopyCode = () => {
+    if (!room) return;
+    copyTextSafely(room.code, 'code');
+  };
+
   const handleCopyInvite = () => {
     if (!room) return;
     const url = `${window.location.origin}${window.location.pathname}?room=${room.code}`;
-    navigator.clipboard?.writeText(url).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    copyTextSafely(url, 'link');
   };
 
   const handleChatSubmit = (e: React.FormEvent) => {
@@ -145,9 +193,13 @@ export const OnlineLobbyModal: React.FC<Props> = ({
             </div>
           </div>
           <div className="flex items-center gap-3">
-            {connected && (
+            {connected ? (
               <span className="font-mono-num text-xs text-emerald-400">
-                {pingMs > 0 ? `${pingMs}ms` : 'Connected'}
+                {pingMs > 0 ? `Online · ${pingMs}ms` : 'Online'}
+              </span>
+            ) : (
+              <span className="font-mono-num text-xs text-amber-300">
+                Connecting...
               </span>
             )}
             <button
@@ -197,10 +249,25 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white outline-none focus:border-sky-400"
                   />
                 </div>
-                <div className="text-right">
-                  <div className="text-[11px] text-slate-400">Active Combat Kit</div>
-                  <div className="mt-0.5 text-sm font-bold text-amber-300">
-                    {selectedKit.name}
+                <div className="flex items-center gap-3 text-right">
+                  <button
+                    type="button"
+                    data-online-account-btn="true"
+                    onClick={onOpenAccountModal}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
+                      authUser
+                        ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200 hover:border-emerald-400'
+                        : 'border-slate-600 bg-slate-900 text-slate-200 hover:border-sky-400'
+                    }`}
+                  >
+                    <GoogleGlyph size={14} />
+                    <span>{authUser ? authUser.displayName : 'Google Login'}</span>
+                  </button>
+                  <div>
+                    <div className="text-[11px] text-slate-400">Loadout</div>
+                    <div className="mt-0.5 text-sm font-bold text-sky-300">
+                      Equal Gear
+                    </div>
                   </div>
                 </div>
               </div>
@@ -242,19 +309,34 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                         : `Ranked Locked (${rankProfile.wins}/${RANKED_REQUIRED_WINS}W)`}
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectMapTheme(getNextMapTheme(selectedMapTheme))}
-                    className="text-[11px] font-bold hover:underline"
-                    style={{ color: MAP_THEMES[selectedMapTheme].accentHex }}
-                  >
-                    {MAP_THEMES[selectedMapTheme].name} · Next Map ↻
-                  </button>
+                  {(() => {
+                    const mapDisp =
+                      selectedMapChoice === 'random'
+                        ? { name: 'Random (All 8)', accentHex: '#38bdf8' }
+                        : MAP_THEMES[selectedMapChoice];
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onSelectMapTheme(getNextMapChoice(selectedMapChoice))}
+                        className="text-[11px] font-bold hover:underline"
+                        style={{ color: mapDisp.accentHex }}
+                      >
+                        {mapDisp.name} · Next Map ↻
+                      </button>
+                    );
+                  })()}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {MODE_LIST.map((m) => {
                     const active = selectedMode === m;
-                    const theme = MAP_THEMES[active ? selectedMapTheme : GAME_MODES[m].defaultMap];
+                    const theme =
+                      active && selectedMapChoice === 'random'
+                        ? { name: 'Random Arena', accentHex: '#38bdf8' }
+                        : MAP_THEMES[
+                            active && selectedMapChoice !== 'random'
+                              ? selectedMapChoice
+                              : GAME_MODES[m].defaultMap
+                          ];
                     return (
                       <button
                         key={m}
@@ -333,16 +415,15 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                       htmlFor="join-room-code"
                       className="block text-xs font-semibold text-slate-300 mb-1.5"
                     >
-                      Have a Friend&apos;s Room Code?
+                      Have a Friend&apos;s Room Code or Invite Link?
                     </label>
                     <div className="flex gap-2">
                       <input
                         id="join-room-code"
                         type="text"
-                        maxLength={6}
                         value={joinCode}
-                        onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-                        placeholder="e.g. SKY42"
+                        onChange={(e) => setJoinCode(extractRoomCodeInput(e.target.value))}
+                        placeholder="Code or invite link..."
                         className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono-num text-sm uppercase tracking-wider text-white outline-none focus:border-sky-400"
                       />
                       <button
@@ -445,7 +526,7 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                   <div className="text-[11px] font-semibold text-slate-400">
                     {room.visibility === 'private' ? 'Private Friend Room' : 'Public Lobby'} · Share Code
                   </div>
-                  <div className="mt-0.5 flex items-center gap-3">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2">
                     <span
                       data-testid="room-code"
                       className="font-mono-num text-2xl font-extrabold tracking-widest text-amber-300"
@@ -454,10 +535,19 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                     </span>
                     <button
                       type="button"
+                      data-copy-code-btn="true"
+                      onClick={handleCopyCode}
+                      className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+                    >
+                      {copiedKind === 'code' ? 'Copied Code!' : 'Copy Code'}
+                    </button>
+                    <button
+                      type="button"
+                      data-copy-invite-btn="true"
                       onClick={handleCopyInvite}
                       className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-700"
                     >
-                      {copied ? 'Copied Link!' : 'Copy Invite Link'}
+                      {copiedKind === 'link' ? 'Copied Link!' : 'Copy Invite Link'}
                     </button>
                   </div>
                 </div>
@@ -492,8 +582,11 @@ export const OnlineLobbyModal: React.FC<Props> = ({
 
               {/* Mode & Map Picker + Players */}
               {(() => {
-                const roomMapId = room.mapTheme ?? GAME_MODES[room.mode].defaultMap;
-                const roomTheme = MAP_THEMES[roomMapId];
+                const roomMapChoice: MapChoice = room.mapTheme ?? 'random';
+                const roomTheme =
+                  roomMapChoice === 'random'
+                    ? { name: 'Random Arena', accentHex: '#38bdf8' }
+                    : MAP_THEMES[roomMapChoice];
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-2.5">
                     <div className="text-xs text-slate-300">
@@ -504,7 +597,7 @@ export const OnlineLobbyModal: React.FC<Props> = ({
                       {isHost && (
                         <button
                           type="button"
-                          onClick={() => onSetMapTheme(getNextMapTheme(roomMapId))}
+                          onClick={() => onSetMapTheme(getNextMapChoice(roomMapChoice))}
                           className="ml-2 text-[11px] font-semibold text-slate-300 hover:text-white underline underline-offset-2"
                         >
                           ↻ Switch Map

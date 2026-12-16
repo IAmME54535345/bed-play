@@ -7,6 +7,8 @@ import {
   applyMinecraftBotSkin,
   createActorModelRig,
   createBedModel,
+  createBiomeCornerPillarModel,
+  createCastleHallDecorGroup,
   createFirstPersonViewModel,
   createForgeModel,
   createIslandUndersideGroup,
@@ -14,8 +16,10 @@ import {
   createNpcModel,
   createSharedAssets3D,
   createSkyDome,
+  createTeamCornerBannerModel,
   type FirstPersonViewModel,
   getColorHexCached,
+  setRigNameTag,
   type SharedAssets3D,
   syncActorEquipmentVisuals,
 } from './assets3d';
@@ -31,6 +35,7 @@ import {
   loadBannedPlayers,
   loadCastleBuildEdits,
   loadPrivilegeRole,
+  PRIVILEGE_ROLES,
   type PrivilegeRole,
   saveCastleBuildEdits,
   savePrivilegeRole,
@@ -50,8 +55,14 @@ import {
   snapshotButtonStates,
   triggerControllerRumble,
 } from './gamepad';
-import { BUILTIN_KITS } from './kits';
+import { STANDARD_KIT } from './kits';
+import { getSeasonLevelProgress, loadSeasonProfile } from './levels';
+import { loadPlayerName } from './net';
+import { loadRankProfile } from './rank';
+import { buildLobbyLeaderboardEntries } from './rewards';
 import type {
+  LobbyPlayerState,
+  LobbyPoseInput,
   MatchStartedPayload,
   NetActorState,
   OnlineTransport,
@@ -88,7 +99,6 @@ import {
   destroyBed,
   findBlockPlacementTarget,
   findClosestLobbyStation,
-  getKitCooldown,
   getMatchProgression,
   getTeamSpawnOffset,
   handleActorDeath,
@@ -348,9 +358,9 @@ export class BedWarsEngine3D {
   >();
   private remoteAvatars = new Map<string, AvatarConfig>();
   private lastPoseSendMs = 0;
-  private selectedKit: KitConfig = BUILTIN_KITS[0];
+  private selectedKit: KitConfig = STANDARD_KIT;
   private playerAvatar: AvatarConfig = loadAvatarConfig();
-  private privilegeRole: PrivilegeRole = loadPrivilegeRole();
+  private privilegeRole: PrivilegeRole = 'player';
   private castleBuildEdits: CastleBuildEdits = loadCastleBuildEdits();
   private bannedPlayers: BannedPlayerRecord[] = loadBannedPlayers();
   private lobbyFlyMode = false;
@@ -486,7 +496,7 @@ export class BedWarsEngine3D {
       });
     }
 
-    this.initLobby(BUILTIN_KITS[0], 'solo', GAME_MODES.solo.defaultMap);
+    this.initLobby(STANDARD_KIT, 'solo', GAME_MODES.solo.defaultMap);
     (window as unknown as { __bedwars?: BedWarsEngine3D }).__bedwars = this;
     this.syncMusicState();
 
@@ -995,10 +1005,6 @@ export class BedWarsEngine3D {
       if (code === kb.camera) {
         e.preventDefault();
         this.toggleCameraMode();
-      }
-
-      if (code === kb.ability && !e.repeat) {
-        this.triggerKitActive();
       }
 
       if (code === kb.moveForward && !e.repeat) {
@@ -1659,12 +1665,21 @@ export class BedWarsEngine3D {
     const hubRock = createIslandUndersideGroup(29, 29, this.assets, theme.midCrystalHex);
     hubRock.position.set(17.5, 0, 17.5);
     this.worldDecorGroup.add(hubRock);
+    this.worldDecorGroup.add(createCastleHallDecorGroup(this.assets));
 
+    const localLevel = getSeasonLevelProgress(loadSeasonProfile().xp).level;
+    const leaderboardEntries = buildLobbyLeaderboardEntries(
+      loadRankProfile(),
+      loadPlayerName(),
+      localLevel,
+    );
     for (const st of this.lobbyStations) {
-      const model = createLobbyStationModel(st, this.assets);
+      const model = createLobbyStationModel(st, this.assets, leaderboardEntries);
       model.group.position.set(st.x, st.y, st.z);
       if (st.npcRole === 'portal') {
         model.group.rotation.y = 0;
+      } else if (st.npcRole === 'leaderboard') {
+        model.group.rotation.y = 0.16;
       } else {
         model.group.rotation.y = Math.atan2(
           this.lobbySpawnTile.x + 0.5 - st.x,
@@ -1695,6 +1710,8 @@ export class BedWarsEngine3D {
       player.hotbar = createCastleBuilderHotbar();
       player.selectedSlot = 0;
     }
+    player.x = lobby.spawnTile.x + 0.5 + (Math.random() - 0.5) * 2.8;
+    player.z = lobby.spawnTile.z + 0.5 + (Math.random() - 0.5) * 1.2;
     player.yaw = 0;
     player.pitch = -0.04;
     player.grounded = true;
@@ -1748,6 +1765,116 @@ export class BedWarsEngine3D {
       this.mouseDownRight = false;
       this.draggingLook = false;
       this.padState = null;
+    }
+  }
+
+  public getLocalLobbyPose(): LobbyPoseInput | null {
+    if (this.phase !== 'lobby') return null;
+    const p = this.getPlayer();
+    if (!p) return null;
+    return {
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      yaw: p.yaw,
+      pitch: p.pitch,
+      sprinting: p.sprinting,
+      sneaking: p.sneaking,
+    };
+  }
+
+  public syncLobbyRemotePlayers(selfId: string | null, players: LobbyPlayerState[]): void {
+    if (this.phase !== 'lobby') return;
+    const wantedIds = new Set<string>();
+    const activeByActorId = new Map<string, LobbyPlayerState>();
+
+    for (const lp of players) {
+      if (selfId && lp.id === selfId) continue;
+      const actorId = `hub_${lp.id}`;
+      wantedIds.add(actorId);
+      activeByActorId.set(actorId, lp);
+    }
+
+    // Remove disconnected or match-bound remote players from Castle Lobby
+    const staleActors = this.actors.filter((a) => !a.isPlayer && a.id.startsWith('hub_') && !wantedIds.has(a.id));
+    if (staleActors.length > 0) {
+      for (const stale of staleActors) {
+        const rig = this.actorRigs.get(stale.id);
+        if (rig) {
+          this.dynamicGroup.remove(rig.group);
+          this.actorRigs.delete(stale.id);
+        }
+        this.remoteInterp.delete(stale.id);
+        this.remoteAvatars.delete(stale.id);
+      }
+      this.actors = this.actors.filter((a) => a.isPlayer || !a.id.startsWith('hub_') || wantedIds.has(a.id));
+      this.needsStaticRedraw = true;
+    }
+
+    for (const [actorId, lp] of activeByActorId) {
+      const roleMeta = PRIVILEGE_ROLES[lp.role] ?? PRIVILEGE_ROLES.player;
+      const tagText = lp.role !== 'player' ? `[${roleMeta.shortTag}] ${lp.name}` : lp.name;
+      const tagColor = lp.role !== 'player' ? roleMeta.badgeColor : '#f8fafc';
+      const prevAvatar = this.remoteAvatars.get(actorId);
+      const avatarChanged = !prevAvatar || JSON.stringify(prevAvatar) !== JSON.stringify(lp.avatar);
+      this.remoteAvatars.set(actorId, lp.avatar);
+
+      let actor = this.actors.find((a) => a.id === actorId);
+      if (!actor) {
+        actor = createActorFromKit(
+          actorId,
+          lp.name,
+          'red',
+          false,
+          STANDARD_KIT,
+          this.lobbySpawnTile,
+          this.arenaCenterX,
+          this.arenaCenterZ,
+        );
+        actor.x = lp.x;
+        actor.y = lp.y;
+        actor.z = lp.z;
+        actor.yaw = lp.yaw;
+        actor.pitch = lp.pitch;
+        actor.sprinting = lp.sprinting;
+        actor.sneaking = lp.sneaking;
+        actor.alive = true;
+        actor.grounded = true;
+        actor.hotbar = [];
+        this.actors.push(actor);
+        const rig = this.ensureActorRig(actor);
+        setRigNameTag(rig, tagText, tagColor, this.assets);
+        this.remoteInterp.set(actorId, {
+          x: lp.x,
+          y: lp.y,
+          z: lp.z,
+          yaw: lp.yaw,
+          pitch: lp.pitch,
+          vx: 0,
+          vz: 0,
+        });
+        this.needsStaticRedraw = true;
+      } else {
+        actor.name = lp.name;
+        actor.sprinting = lp.sprinting;
+        actor.sneaking = lp.sneaking;
+        this.remoteInterp.set(actorId, {
+          x: lp.x,
+          y: lp.y,
+          z: lp.z,
+          yaw: lp.yaw,
+          pitch: lp.pitch,
+          vx: 0,
+          vz: 0,
+        });
+        const rig = this.ensureActorRig(actor);
+        if (avatarChanged) {
+          applyAvatarToActorRig(rig, lp.avatar, this.teams[actor.team].color, this.assets, () => {
+            this.needsStaticRedraw = true;
+          });
+        }
+        setRigNameTag(rig, tagText, tagColor, this.assets);
+      }
     }
   }
 
@@ -2108,7 +2235,6 @@ export class BedWarsEngine3D {
 
     this.populateWorldDecor();
 
-    const teamKits = [BUILTIN_KITS[1], BUILTIN_KITS[0], BUILTIN_KITS[3], BUILTIN_KITS[2]];
     const teamPolicies: BotPolicy[] = ['rusher', 'juggernaut', 'saboteur', 'rusher'];
     const teamIdxMap: Record<TeamId, number> = { red: 0, blue: 1, green: 2, yellow: 3, purple: 4 };
 
@@ -2125,7 +2251,7 @@ export class BedWarsEngine3D {
             'You',
             'red',
             true,
-            kit,
+            STANDARD_KIT,
             spawnTile,
             this.arenaCenterX,
             this.arenaCenterZ,
@@ -2152,7 +2278,7 @@ export class BedWarsEngine3D {
             botName,
             teamId,
             false,
-            teamKits[(i + tIdx) % teamKits.length],
+            STANDARD_KIT,
             spawnTile,
             this.arenaCenterX,
             this.arenaCenterZ,
@@ -2281,6 +2407,64 @@ export class BedWarsEngine3D {
         phase: Math.random() * Math.PI * 2,
       });
     }
+
+    // Biome Architectural Corner Monuments at Mid Island outer corners (placed strictly where floor exists & y=BASE_Y is clear)
+    const midCorners: Array<[number, number]> = [
+      [this.midRect.x, this.midRect.z],
+      [this.midRect.x + this.midRect.w - 1, this.midRect.z],
+      [this.midRect.x, this.midRect.z + this.midRect.d - 1],
+      [this.midRect.x + this.midRect.w - 1, this.midRect.z + this.midRect.d - 1],
+    ];
+    for (const [cx, cz] of midCorners) {
+      if (
+        this.voxels.has(voxelKey(cx, BASE_Y - 1, cz)) &&
+        !this.voxels.has(voxelKey(cx, BASE_Y, cz)) &&
+        !this.voxels.has(voxelKey(cx, BASE_Y + 1, cz))
+      ) {
+        const pillar = createBiomeCornerPillarModel(
+          this.currentMapTheme,
+          theme.midCrystalHex,
+          this.assets,
+        );
+        pillar.position.set(cx + 0.5, BASE_Y, cz + 0.5);
+        this.worldDecorGroup.add(pillar);
+      }
+    }
+
+    // Team Keep Heraldic Corner Banners at clear base corners away from spawns, beds & villagers
+    for (const r of this.baseRects) {
+      const t = this.teams[r.id];
+      const corners: Array<[number, number]> = [
+        [r.x, r.z],
+        [r.x + r.w - 1, r.z],
+        [r.x, r.z + r.d - 1],
+        [r.x + r.w - 1, r.z + r.d - 1],
+      ];
+      let placed = 0;
+      for (const [cx, cz] of corners) {
+        if (placed >= 2) break;
+        const nearBed =
+          Math.hypot(cx - t.bedHead.x, cz - t.bedHead.z) < 2.1 ||
+          Math.hypot(cx - t.bedFoot.x, cz - t.bedFoot.z) < 2.1;
+        const nearSpawnOrNpc =
+          Math.hypot(cx - t.spawnTile.x, cz - t.spawnTile.z) < 2.2 ||
+          Math.hypot(cx - t.shopNpcTile.x, cz - t.shopNpcTile.z) < 1.8 ||
+          Math.hypot(cx - t.upgradeNpcTile.x, cz - t.upgradeNpcTile.z) < 1.8;
+        if (
+          !nearBed &&
+          !nearSpawnOrNpc &&
+          this.voxels.has(voxelKey(cx, BASE_Y - 1, cz)) &&
+          !this.voxels.has(voxelKey(cx, BASE_Y, cz)) &&
+          !this.voxels.has(voxelKey(cx, BASE_Y + 1, cz))
+        ) {
+          const banner = createTeamCornerBannerModel(t.color, this.assets);
+          banner.position.set(cx + 0.5, BASE_Y, cz + 0.5);
+          banner.rotation.y = Math.atan2(this.arenaCenterX - (cx + 0.5), this.arenaCenterZ - (cz + 0.5));
+          this.worldDecorGroup.add(banner);
+          placed++;
+        }
+      }
+    }
   }
 
   private ensureActorRig(actor: Actor): ActorModelRig {
@@ -2302,6 +2486,9 @@ export class BedWarsEngine3D {
         applyAvatarToActorRig(rig, customAvatar, this.teams[actor.team].color, this.assets, () => {
           this.needsStaticRedraw = true;
         });
+        if (!actor.isPlayer && !actor.id.startsWith('hub_')) {
+          setRigNameTag(rig, actor.name, this.teams[actor.team].color, this.assets);
+        }
       } else if (botSkin) {
         applyMinecraftBotSkin(
           rig,
@@ -2654,111 +2841,7 @@ export class BedWarsEngine3D {
   }
 
   public triggerKitActive(): void {
-    const p = this.getPlayer();
-    if (!p || !p.alive || p.kitCooldown > 0) return;
-    p.kitCooldown = getKitCooldown(p.kit.active);
-    this.sound.playAbility();
-
-    if (this.onlineNet) {
-      this.onlineNet.send({ type: 'match:kit_active', yaw: p.yaw, pitch: p.pitch });
-      this.pushHudSnapshot(true);
-      return;
-    }
-
-    const aim = this.getAimOriginAndDir(p);
-
-    switch (p.kit.active) {
-      case 'leap_slam': {
-        p.vx += aim.dx * 11.5;
-        p.vz += aim.dz * 11.5;
-        p.vy = 6.2;
-        p.grounded = false;
-        this.trauma = Math.min(1, this.trauma + 0.38);
-        this.spawnBurst(p.x, p.y + 0.4, p.z, '#ef4444', 18);
-        for (const other of this.actors) {
-          if (other.team === p.team || !other.alive) continue;
-          if (Math.hypot(other.x - p.x, other.z - p.z) < 4.0) {
-            this.damageAndKnock(p, other, 22, 9.5);
-          }
-        }
-        break;
-      }
-      case 'instant_bridge': {
-        // Place 5 Wool blocks straight ahead at feet level
-        const fdx = -Math.sin(p.yaw);
-        const fdz = -Math.cos(p.yaw);
-        let placed = 0;
-        const by = Math.floor(p.y - 0.5);
-        for (let step = 1; step <= 5; step++) {
-          const bx = Math.floor(p.x + fdx * step);
-          const bz = Math.floor(p.z + fdz * step);
-          if (inBounds(bx, by, bz, this.arenaWidth, this.arenaDepth) && !this.voxels.has(voxelKey(bx, by, bz))) {
-            this.voxels.set(voxelKey(bx, by, bz), {
-              kind: 'wool',
-              hp: 24,
-              maxHp: 24,
-              owner: p.team,
-            });
-            placed++;
-            this.worldMeshDirty = true;
-            this.worldMeshUrgent = true;
-            this.spawnBurst(bx + 0.5, by + 0.8, bz + 0.5, '#f8fafc', 5);
-          }
-        }
-        this.stats.blocksPlaced += placed;
-        break;
-      }
-      case 'arrow_volley': {
-        const dmg = computeBowDamage(p);
-        for (const off of [-0.14, 0, 0.14]) {
-          this.spawnProjectile3D('arrow', p, p.yaw + off, p.pitch, 28, dmg, 1.8);
-        }
-        this.spawnBurst(p.x, p.y + 1.2, p.z, '#06b6d4', 12);
-        break;
-      }
-      case 'fireball_volley': {
-        this.spawnProjectile3D('fireball', p, p.yaw, p.pitch, 19, 28, 2.6);
-        break;
-      }
-      case 'blink_step': {
-        for (let dist = 6.0; dist >= 1.5; dist -= 0.75) {
-          const tx = p.x + aim.dx * dist;
-          const tz = p.z + aim.dz * dist;
-          const ty = Math.max(BASE_Y, Math.round(p.y + aim.dy * dist));
-          if (
-            isPointOverWalkableGround(this.voxels, tx, tz, this.arenaWidth, this.arenaDepth) &&
-            !this.collidesVoxelBox(tx, ty, tz, p.radius, p.height)
-          ) {
-            this.spawnBurst(p.x, p.y + 1, p.z, '#a78bfa', 14);
-            p.x = tx;
-            p.y = ty;
-            p.z = tz;
-            p.speedBoostTimer = Math.max(p.speedBoostTimer, 2.0);
-            this.spawnBurst(p.x, p.y + 1, p.z, '#a78bfa', 16);
-            break;
-          }
-        }
-        break;
-      }
-      case 'healing_totem': {
-        p.hp = Math.min(p.maxHp, p.hp + 32);
-        p.shieldHp = Math.min(30, p.shieldHp + 12);
-        p.regenTimer = Math.max(p.regenTimer, 5.0);
-        this.spawnBurst(p.x, p.y + 1, p.z, '#34d399', 18);
-        break;
-      }
-      case 'shockwave_push': {
-        this.spawnBurst(p.x, p.y + 1, p.z, '#38bdf8', 22);
-        for (const other of this.actors) {
-          if (other.team === p.team || !other.alive) continue;
-          if (Math.hypot(other.x - p.x, other.z - p.z) < 4.5) {
-            this.damageAndKnock(p, other, 12, 12.0);
-          }
-        }
-        break;
-      }
-    }
-    this.pushHudSnapshot(true);
+    // Combat kits removed — all players play with equal gear
   }
 
   private triggerPlayerLeftClick(): void {
@@ -2796,9 +2879,6 @@ export class BedWarsEngine3D {
         if (isCrit) {
           this.spawnBurst(target.x, target.y + 1.2, target.z, '#fb923c', 10);
         }
-        if (p.kit.passive === 'vampiric_strikes') {
-          p.hp = Math.min(p.maxHp, p.hp + 4);
-        }
         this.hitConfirmTimer = 0.15;
       }
       return;
@@ -2822,12 +2902,12 @@ export class BedWarsEngine3D {
   private fireBowArrow(p: Actor, charge: number): void {
     if (p.attackCooldown > 0) return;
     const arrowIdx = p.hotbar.findIndex((s) => s?.kind === 'arrow' && s.count > 0);
-    if (arrowIdx === -1 && p.kit.passive !== 'eagle_eye') {
+    if (arrowIdx === -1) {
       this.sound.playError();
       this.pushFeed('Out of Arrows! Buy Arrows in Ranged shop.', '#fca5a5');
       return;
     }
-    p.attackCooldown = p.kit.passive === 'eagle_eye' ? 0.3 : 0.42;
+    p.attackCooldown = 0.42;
     p.bowReleaseTimer = 0.18;
     this.sound.playBowRelease(charge);
     if (this.onlineNet) {
@@ -3129,7 +3209,7 @@ export class BedWarsEngine3D {
         'Iron Golem',
         p.team,
         false,
-        BUILTIN_KITS[5],
+        STANDARD_KIT,
         this.teams[p.team].bedFoot,
         this.arenaCenterX,
         this.arenaCenterZ,
@@ -3237,9 +3317,6 @@ export class BedWarsEngine3D {
 
     if (breaker.isPlayer) {
       this.stats.bedsBroken += 1;
-    }
-    if (breaker.kit.passive === 'shadow_step') {
-      breaker.speedBoostTimer = Math.max(breaker.speedBoostTimer, 4.0);
     }
 
     const victimName = this.teams[victimTeam].name;
@@ -3459,7 +3536,6 @@ export class BedWarsEngine3D {
         if (actor.team === team && actor.id !== ownerId) continue;
 
         let finalDmg = Math.round(damage * falloff);
-        if (actor.kit.passive === 'ember_ward') finalDmg = Math.round(finalDmg * 0.5);
         // Fireball jump: thrower takes light self-damage (<=12%) + high launch!
         if (actor.id === ownerId) finalDmg = Math.min(10, Math.round(finalDmg * 0.28));
 
@@ -3752,7 +3828,6 @@ export class BedWarsEngine3D {
         return;
       }
       if (gp.cameraJustPressed) this.toggleCameraMode();
-      if (gp.abilityJustPressed) this.triggerKitActive();
       if (gp.muteJustPressed) {
         this.sound.setMuted(!this.sound.muted);
         this.settings = { ...this.settings, muted: this.sound.muted };
@@ -3858,10 +3933,15 @@ export class BedWarsEngine3D {
     for (let i = 0; i < this.lobbyStationVisuals.length; i++) {
       const vis = this.lobbyStationVisuals[i];
       if (vis.portalCore) {
-        vis.portalCore.rotation.y += dt * 1.9;
-        vis.portalCore.rotation.x += dt * 0.9;
-        vis.portalCore.position.y = 2.35 + Math.sin(nowSec * 2.6) * 0.14;
-      } else {
+        if (vis.spec.npcRole === 'portal') {
+          vis.portalCore.rotation.y += dt * 1.9;
+          vis.portalCore.rotation.x += dt * 0.9;
+          vis.portalCore.position.y = 2.35 + Math.sin(nowSec * 2.6) * 0.14;
+        } else {
+          vis.portalCore.rotation.y += dt * 2.1;
+          vis.portalCore.position.y = 1.32 + Math.sin(nowSec * 2.4 + i) * 0.08;
+        }
+      } else if (vis.spec.npcRole !== 'leaderboard') {
         const { headPivot, armsPivot } = vis.group.userData as {
           headPivot?: THREE.Group;
           armsPivot?: THREE.Group;
@@ -4066,6 +4146,24 @@ export class BedWarsEngine3D {
       }
 
       this.updateCamera(dt);
+    }
+
+    // Smoothly interpolate cross-device remote players walking in the Castle Lobby
+    const invDt = 1 / Math.max(dt, 0.001);
+    for (const actor of this.actors) {
+      if (actor.isPlayer || !actor.id.startsWith('hub_')) continue;
+      const target = this.remoteInterp.get(actor.id);
+      if (!target) continue;
+      const prevRx = actor.x;
+      const prevRz = actor.z;
+      actor.x = THREE.MathUtils.damp(actor.x, target.x, 14, dt);
+      actor.y = THREE.MathUtils.damp(actor.y, target.y, 14, dt);
+      actor.z = THREE.MathUtils.damp(actor.z, target.z, 14, dt);
+      actor.yaw = target.yaw;
+      actor.pitch = target.pitch;
+      actor.vx = (actor.x - prevRx) * invDt;
+      actor.vz = (actor.z - prevRz) * invDt;
+      actor.walkPhase += Math.hypot(actor.x - prevRx, actor.z - prevRz) * 2.1;
     }
 
     const targetId = this.activeLobbyTarget?.id ?? null;
@@ -5022,18 +5120,6 @@ export class BedWarsEngine3D {
       actor.magicMilkTimer = Math.max(0, actor.magicMilkTimer - dt);
       actor.slowTimer = Math.max(0, actor.slowTimer - dt);
 
-      // Archer passive arrow regen so ranged kit never stalls
-      if (actor.kit.passive === 'eagle_eye') {
-        actor.arrowRegenTimer += dt;
-        if (actor.arrowRegenTimer >= 4.0) {
-          actor.arrowRegenTimer = 0;
-          const arrows = actor.hotbar.find((s) => s?.kind === 'arrow');
-          if (!arrows || arrows.count < 16) {
-            addHotbarItem(actor, 'arrow', 1);
-          }
-        }
-      }
-
       actor.scaleX += (1 - actor.scaleX) * Math.min(1, dt * 14);
       actor.scaleY += (1 - actor.scaleY) * Math.min(1, dt * 14);
 
@@ -5198,11 +5284,7 @@ export class BedWarsEngine3D {
         const d = this.drops[i];
         const dist = Math.hypot(actor.x - d.x, actor.z - d.z);
         if (dist < 1.35 && Math.abs(actor.y - d.y) < 1.8) {
-          let amt = d.amount;
-          if (actor.kit.passive === 'forge_overclock' && (d.type === 'iron' || d.type === 'gold')) {
-            amt = Math.max(amt + 1, Math.ceil(amt * 1.35));
-          }
-          actor.wallet[d.type] += amt;
+          actor.wallet[d.type] += d.amount;
           syncOreHotbarSlots(actor);
           if (actor.isPlayer) {
             this.sound.playPickup(d.type);
@@ -5299,7 +5381,6 @@ export class BedWarsEngine3D {
 
       let spd = p.sneaking && !this.lobbyFlyMode ? 1.85 : p.sprinting ? 5.85 : 4.45;
       if (this.phase === 'lobby' && this.lobbyFlyMode) spd *= 1.38;
-      if (p.kit.passive === 'eagle_eye') spd *= 1.1;
       if (p.speedBoostTimer > 0) spd *= 1.38;
       if (p.slowTimer > 0) spd *= 0.6;
 
@@ -5798,8 +5879,14 @@ export class BedWarsEngine3D {
         actor.isPlayer &&
         this.cameraMode === 'first_person' &&
         (this.phase === 'playing' || this.phase === 'lobby');
-      rig.group.visible = actor.alive && !hidePlayerInFps;
-      if (!actor.alive || hidePlayerInFps) continue;
+      const overlapCamInFps =
+        !actor.isPlayer &&
+        this.cameraMode === 'first_person' &&
+        Math.hypot(actor.x - camX, actor.z - camZ) < 0.65 &&
+        camY - actor.y > -0.35 &&
+        camY - actor.y < 2.05;
+      rig.group.visible = actor.alive && !hidePlayerInFps && !overlapCamInFps;
+      if (!actor.alive || hidePlayerInFps || overlapCamInFps) continue;
 
       rig.group.position.set(actor.x, 0, actor.z);
       rig.bodyGroup.position.y = actor.y;
@@ -5877,14 +5964,22 @@ export class BedWarsEngine3D {
       const distSq = dxCam * dxCam + dyCam * dyCam + dzCam * dzCam;
 
       if (!actor.isPlayer) {
-        const showBar = actor.invisTimer <= 0 && distSq <= 28 * 28;
-        rig.hpBarBg.visible = showBar;
-        if (showBar) {
+        const inDist = actor.invisTimer <= 0 && distSq <= 28 * 28;
+        const showHpBar = inDist && this.phase !== 'lobby';
+        rig.hpBarBg.visible = showHpBar;
+        if (showHpBar) {
           rig.hpBarBg.position.y = actor.y + 2.02 * scaleMult;
           rig.hpBarBg.quaternion.copy(this.camera.quaternion);
           const frac = Math.max(0.02, Math.min(1, actor.hp / actor.maxHp));
           rig.hpBarFill.scale.x = frac;
           rig.hpBarFill.position.x = -(1 - frac) * 0.445;
+        }
+        if (rig.nameTagSprite) {
+          rig.nameTagSprite.visible = inDist;
+          if (inDist) {
+            rig.nameTagSprite.position.y =
+              actor.y + (this.phase === 'lobby' ? 2.14 : 2.26) * scaleMult;
+          }
         }
       }
       const showShadow = distSq <= 34 * 34;
@@ -6081,10 +6176,10 @@ export class BedWarsEngine3D {
       hasShears: p ? p.hasShears : false,
       hotbar: p ? p.hotbar.map((s) => (s ? { ...s } : null)) : [],
       selectedSlot: p ? p.selectedSlot : 0,
-      kitName: p ? p.kit.name : this.selectedKit.name,
-      kitCooldown: p ? Number(p.kitCooldown.toFixed(1)) : 0,
-      kitMaxCooldown: p ? p.kitMaxCooldown : 10,
-      rageStacks: p ? p.rageStacks : 0,
+      kitName: 'Standard',
+      kitCooldown: 0,
+      kitMaxCooldown: 0,
+      rageStacks: 0,
       nearShop: this.isNearShop(),
       shopMode: this.shopMode,
       teams: this.activeTeams.map((id) => ({

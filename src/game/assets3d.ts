@@ -44,7 +44,8 @@ import {
   sliceToFaceCanvas,
 } from './mcSkin';
 import { createMinecraftTextures, type MinecraftTextures } from './textures3d';
-import type { ArmorTier, BlockKind, ItemSlotKind, LobbyStationSpec, ResourceType, SwordTier, ToolTier } from './types';
+import type { LeaderboardEntry } from './rewards';
+import type { ArmorTier, BlockKind, ItemSlotKind, LobbyStationSpec, MapThemeId, ResourceType, SwordTier, ToolTier } from './types';
 
 export const BLOCK_SIZE = 1.0;
 
@@ -178,7 +179,13 @@ export function createBoxAtlasTexture(
   ],
   texturesOut?: THREE.Texture[],
 ): THREE.CanvasTexture {
-  const tile = 16;
+  let tile = 16;
+  for (const face of faces) {
+    const img = getSourceImage(face) as { width?: number; height?: number };
+    const w = typeof img?.width === 'number' ? img.width : 16;
+    const h = typeof img?.height === 'number' ? img.height : 16;
+    tile = Math.max(tile, w, h);
+  }
   const canvas = document.createElement('canvas');
   canvas.width = tile * 3;
   canvas.height = tile * 2;
@@ -305,16 +312,16 @@ export function createTextSprite(
   assets?: SharedAssets3D,
 ): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 320;
   canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = 'rgba(10, 16, 30, 0.78)';
-  ctx.fillRect(32, 14, 192, 36);
-  ctx.font = 'bold 21px monospace';
+  ctx.fillStyle = 'rgba(10, 16, 30, 0.8)';
+  ctx.fillRect(16, 12, 288, 40);
+  ctx.font = '19px "Lemon", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = colorHex;
-  ctx.fillText(text, 128, 33);
+  ctx.fillText(text, 160, 33, 272);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -328,7 +335,7 @@ export function createTextSprite(
     assets.materials.push(mat);
   }
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(1.38, 0.35, 1);
+  sprite.scale.set(1.48, 0.34, 1);
   return sprite;
 }
 
@@ -367,8 +374,8 @@ export function createSharedAssets3D(
     textures,
   );
 
-  const grassMat = std(grassAtlasTex);
-  const oakLogMat = std(oakLogAtlasTex);
+  const grassMat = std(grassAtlasTex, { bumpMap: mcTex.stoneBump, bumpScale: 0.025, roughness: 0.86 });
+  const oakLogMat = std(oakLogAtlasTex, { bumpMap: mcTex.woodBump, bumpScale: 0.04, roughness: 0.84 });
 
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0xe0f2fe,
@@ -393,50 +400,137 @@ export function createSharedAssets3D(
 
   const blockMats: Record<BlockKind, THREE.Material | THREE.Material[]> = {
     grass: grassMat,
-    stone: std(mcTex.stone),
-    stone_bricks: std(mcTex.stoneBricks, { roughness: 0.78 }),
-    bedrock: std(mcTex.bedrock),
+    stone: std(mcTex.stone, { bumpMap: mcTex.stoneBump, bumpScale: 0.048, roughness: 0.86 }),
+    stone_bricks: std(mcTex.stoneBricks, {
+      bumpMap: mcTex.stoneBricksBump,
+      bumpScale: 0.068,
+      roughness: 0.76,
+    }),
+    bedrock: std(mcTex.bedrock, { bumpMap: mcTex.stoneBump, bumpScale: 0.072, roughness: 0.9 }),
     oak_log: oakLogMat,
-    quartz: std(mcTex.quartz, { roughness: 0.65 }),
+    quartz: std(mcTex.quartz, {
+      bumpMap: mcTex.stoneBricksBump,
+      bumpScale: 0.032,
+      roughness: 0.56,
+    }),
     lantern: std(mcTex.lantern, {
-      roughness: 0.35,
+      bumpMap: mcTex.metalBump,
+      bumpScale: 0.045,
+      roughness: 0.34,
       emissive: 0xf59e0b,
       emissiveMap: mcTex.lantern,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.58,
     }),
-    wood: std(mcTex.wood, { roughness: 0.82 }),
-    wool: std(mcTex.wool, { roughness: 0.92 }),
-    clay: std(mcTex.clay, { roughness: 0.88 }),
-    endstone: std(mcTex.endstone, { roughness: 0.86 }),
+    wood: std(mcTex.wood, { bumpMap: mcTex.woodBump, bumpScale: 0.046, roughness: 0.8 }),
+    wool: std(mcTex.wool, { bumpMap: mcTex.fabricBump, bumpScale: 0.042, roughness: 0.9 }),
+    clay: std(mcTex.clay, { bumpMap: mcTex.stoneBump, bumpScale: 0.032, roughness: 0.84 }),
+    endstone: std(mcTex.endstone, { bumpMap: mcTex.stoneBump, bumpScale: 0.055, roughness: 0.85 }),
     glass: glassMat,
-    obsidian: std(mcTex.obsidian, { roughness: 0.52, metalness: 0.2 }),
+    obsidian: std(mcTex.obsidian, {
+      bumpMap: mcTex.crystalBump,
+      bumpScale: 0.058,
+      roughness: 0.46,
+      metalness: 0.24,
+    }),
     ladder: ladderMat,
-    diamond_block: std(mcTex.diamondBlock, { roughness: 0.25, metalness: 0.45 }),
-    emerald_block: std(mcTex.emeraldBlock, { roughness: 0.25, metalness: 0.45 }),
-    diamond_ore: std(mcTex.diamondOre, { roughness: 0.55, metalness: 0.16 }),
-    emerald_ore: std(mcTex.emeraldOre, { roughness: 0.55, metalness: 0.16 }),
-    iron_ore: std(mcTex.ironOre, { roughness: 0.72, metalness: 0.22 }),
-    gold_ore: std(mcTex.goldOre, { roughness: 0.48, metalness: 0.42 }),
+    diamond_block: std(mcTex.diamondBlock, {
+      bumpMap: mcTex.crystalBump,
+      bumpScale: 0.042,
+      roughness: 0.22,
+      metalness: 0.48,
+    }),
+    emerald_block: std(mcTex.emeraldBlock, {
+      bumpMap: mcTex.crystalBump,
+      bumpScale: 0.042,
+      roughness: 0.22,
+      metalness: 0.48,
+    }),
+    diamond_ore: std(mcTex.diamondOre, {
+      bumpMap: mcTex.stoneBump,
+      bumpScale: 0.052,
+      roughness: 0.54,
+      metalness: 0.16,
+    }),
+    emerald_ore: std(mcTex.emeraldOre, {
+      bumpMap: mcTex.stoneBump,
+      bumpScale: 0.052,
+      roughness: 0.54,
+      metalness: 0.16,
+    }),
+    iron_ore: std(mcTex.ironOre, {
+      bumpMap: mcTex.stoneBump,
+      bumpScale: 0.052,
+      roughness: 0.7,
+      metalness: 0.22,
+    }),
+    gold_ore: std(mcTex.goldOre, {
+      bumpMap: mcTex.stoneBump,
+      bumpScale: 0.052,
+      roughness: 0.46,
+      metalness: 0.42,
+    }),
     forge_block: std(mcTex.forgeBlock, {
-      roughness: 0.48,
-      metalness: 0.45,
+      bumpMap: mcTex.metalBump,
+      bumpScale: 0.06,
+      roughness: 0.44,
+      metalness: 0.48,
       emissive: 0xf97316,
       emissiveMap: mcTex.forgeEmissive,
-      emissiveIntensity: 0.85,
+      emissiveIntensity: 0.88,
     }),
-    snow_block: std(mcTex.snowBlock, { roughness: 0.9, metalness: 0.02 }),
-    packed_ice: std(mcTex.packedIce, { roughness: 0.22, metalness: 0.14 }),
-    ice_bricks: std(mcTex.iceBricks, { roughness: 0.32, metalness: 0.12 }),
-    sandstone: std(mcTex.sandstone, { roughness: 0.86 }),
-    red_sandstone: std(mcTex.redSandstone, { roughness: 0.82 }),
-    gold_block: std(mcTex.goldBlock, { roughness: 0.24, metalness: 0.65 }),
-    purpur_block: std(mcTex.purpurBlock, { roughness: 0.7, metalness: 0.12 }),
-    nether_bricks: std(mcTex.netherBricks, { roughness: 0.78, metalness: 0.08 }),
+    snow_block: std(mcTex.snowBlock, {
+      bumpMap: mcTex.fabricBump,
+      bumpScale: 0.028,
+      roughness: 0.88,
+      metalness: 0.02,
+    }),
+    packed_ice: std(mcTex.packedIce, {
+      bumpMap: mcTex.crystalBump,
+      bumpScale: 0.036,
+      roughness: 0.2,
+      metalness: 0.16,
+    }),
+    ice_bricks: std(mcTex.iceBricks, {
+      bumpMap: mcTex.stoneBricksBump,
+      bumpScale: 0.045,
+      roughness: 0.3,
+      metalness: 0.14,
+    }),
+    sandstone: std(mcTex.sandstone, {
+      bumpMap: mcTex.stoneBricksBump,
+      bumpScale: 0.052,
+      roughness: 0.84,
+    }),
+    red_sandstone: std(mcTex.redSandstone, {
+      bumpMap: mcTex.stoneBricksBump,
+      bumpScale: 0.052,
+      roughness: 0.8,
+    }),
+    gold_block: std(mcTex.goldBlock, {
+      bumpMap: mcTex.metalBump,
+      bumpScale: 0.044,
+      roughness: 0.22,
+      metalness: 0.68,
+    }),
+    purpur_block: std(mcTex.purpurBlock, {
+      bumpMap: mcTex.stoneBricksBump,
+      bumpScale: 0.048,
+      roughness: 0.66,
+      metalness: 0.14,
+    }),
+    nether_bricks: std(mcTex.netherBricks, {
+      bumpMap: mcTex.stoneBricksBump,
+      bumpScale: 0.064,
+      roughness: 0.76,
+      metalness: 0.08,
+    }),
     magma_block: std(mcTex.magmaBlock, {
+      bumpMap: mcTex.stoneBump,
+      bumpScale: 0.065,
       roughness: 0.65,
       emissive: 0xf97316,
       emissiveMap: mcTex.magmaEmissive,
-      emissiveIntensity: 0.92,
+      emissiveIntensity: 0.94,
     }),
   };
 
@@ -463,28 +557,34 @@ export function createSharedAssets3D(
   });
   const rockMatDark = new THREE.MeshStandardMaterial({
     color: 0x3b485c,
-    roughness: 0.92,
-    metalness: 0.05,
+    bumpMap: mcTex.stoneBump,
+    bumpScale: 0.055,
+    roughness: 0.9,
+    metalness: 0.06,
     flatShading: true,
   });
   const rockMatMid = new THREE.MeshStandardMaterial({
     color: 0x526175,
-    roughness: 0.88,
-    metalness: 0.05,
+    bumpMap: mcTex.stoneBump,
+    bumpScale: 0.045,
+    roughness: 0.86,
+    metalness: 0.06,
     flatShading: true,
   });
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: mcTex.wood,
-    roughness: 0.84,
+    bumpMap: mcTex.woodBump,
+    bumpScale: 0.046,
+    roughness: 0.8,
     metalness: 0.04,
   });
   const cloudMat = new THREE.MeshStandardMaterial({
     color: 0xf1f8ff,
-    roughness: 0.96,
+    roughness: 0.95,
     metalness: 0.0,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
   });
   const voxelItemMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -664,9 +764,12 @@ export function createSharedAssets3D(
   const tntBlockGeo = grassBlockGeo;
 
   const cloudGeo = mergeTransformedGeometries([
-    { geo: new THREE.BoxGeometry(4.5, 0.9, 3.2), pos: [0, 0, 0], disposeSource: true },
-    { geo: new THREE.BoxGeometry(2.8, 0.8, 2.2), pos: [-2.0, -0.1, 0.6], disposeSource: true },
-    { geo: new THREE.BoxGeometry(3.0, 0.85, 2.4), pos: [2.1, 0, -0.4], disposeSource: true },
+    { geo: new THREE.BoxGeometry(5.0, 0.95, 3.4), pos: [0, 0, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(3.1, 0.88, 2.5), pos: [-2.1, -0.1, 0.6], disposeSource: true },
+    { geo: new THREE.BoxGeometry(3.3, 0.9, 2.6), pos: [2.2, -0.04, -0.4], disposeSource: true },
+    { geo: new THREE.BoxGeometry(2.6, 0.72, 2.1), pos: [0.35, 0.62, 0.15], disposeSource: true },
+    { geo: new THREE.BoxGeometry(2.0, 0.62, 1.8), pos: [-1.45, 0.36, -0.45], disposeSource: true },
+    { geo: new THREE.BoxGeometry(2.2, 0.56, 1.9), pos: [1.55, -0.26, 0.75], disposeSource: true },
   ]);
 
   const bedWoodGeo = mergeTransformedGeometries([
@@ -674,18 +777,24 @@ export function createSharedAssets3D(
     { geo: new THREE.BoxGeometry(0.18, 0.22, 0.18), pos: [0.38, 0.11, -0.88], disposeSource: true },
     { geo: new THREE.BoxGeometry(0.18, 0.22, 0.18), pos: [-0.38, 0.11, 0.88], disposeSource: true },
     { geo: new THREE.BoxGeometry(0.18, 0.22, 0.18), pos: [0.38, 0.11, 0.88], disposeSource: true },
-    { geo: new THREE.BoxGeometry(0.96, 0.16, 1.96), pos: [0, 0.28, 0], disposeSource: true },
-    { geo: new THREE.BoxGeometry(0.98, 0.36, 0.08), pos: [0, 0.48, 0.96], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.98, 0.16, 1.98), pos: [0, 0.28, 0], disposeSource: true },
+    { geo: new THREE.BoxGeometry(1.0, 0.4, 0.09), pos: [0, 0.5, 0.96], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.12, 0.52, 0.12), pos: [-0.46, 0.56, 0.96], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.12, 0.52, 0.12), pos: [0.46, 0.56, 0.96], disposeSource: true },
+    { geo: new THREE.BoxGeometry(1.0, 0.24, 0.08), pos: [0, 0.4, -0.96], disposeSource: true },
   ]);
   const bedPillowGeo = mergeTransformedGeometries([
-    { geo: new THREE.BoxGeometry(0.95, 0.23, 0.14), pos: [0, 0.465, 0.36], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.95, 0.23, 0.15), pos: [0, 0.465, 0.36], disposeSource: true },
     { geo: new THREE.BoxGeometry(0.94, 0.22, 0.54), pos: [0, 0.46, 0.69], disposeSource: true },
+    { geo: new THREE.BoxGeometry(0.76, 0.12, 0.36), pos: [0, 0.58, 0.68], disposeSource: true },
   ]);
   const bedBlanketGeo = new THREE.BoxGeometry(0.94, 0.22, 1.38);
   const bedPillowMat = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
     map: mcTex.wool,
-    roughness: 0.9,
+    bumpMap: mcTex.fabricBump,
+    bumpScale: 0.035,
+    roughness: 0.88,
   });
   materials.push(bedPillowMat);
 
@@ -1070,8 +1179,10 @@ export function createBedModel(
 
   const blanketMat = new THREE.MeshStandardMaterial({
     color: getColorHexCached(teamColor),
-    map: assets.mcTex.wool,
-    roughness: 0.85,
+    map: assets.mcTex.bedBlanket,
+    bumpMap: assets.mcTex.fabricBump,
+    bumpScale: 0.045,
+    roughness: 0.84,
   });
   assets.materials.push(blanketMat);
 
@@ -1089,7 +1200,7 @@ export function createBedModel(
 }
 
 /**
- * Detailed Hypixel Minecraft Villager NPC (Item Shopkeeper or Team Upgrades NPC).
+ * Classic Minecraft Villager NPC for in-match Item Shop and Team Upgrades.
  */
 export function createNpcModel(
   role: 'shop' | 'upgrades',
@@ -1101,58 +1212,127 @@ export function createNpcModel(
   const bodyRobe = new THREE.Mesh(b.bodyRobeGeo, b.robeMat);
   bodyRobe.castShadow = true;
   const bodySolid = new THREE.Mesh(b.bodySolidGeo, b.solidMat);
+  bodySolid.castShadow = true;
   const bodyAccent = new THREE.Mesh(b.bodyAccentGeo, b.accentMat);
+
   const apron = new THREE.Mesh(b.apronGeo, b.apronMat);
-  apron.position.set(0, 0.74, 0.225);
-  group.add(bodyRobe, bodySolid, bodyAccent, apron);
+  apron.position.set(0, 0.74, 0.215);
 
   const armsPivot = new THREE.Group();
-  armsPivot.position.set(0, 1.04, 0.06);
-  group.add(armsPivot);
-
+  armsPivot.position.set(0, 1.04, 0);
   const armsRobe = new THREE.Mesh(b.armsRobeGeo, b.robeMat);
-  const sleeveTrim = new THREE.Mesh(b.sleeveTrimGeo, b.robeMat);
-  sleeveTrim.position.set(0, -0.22, 0.245);
-  sleeveTrim.rotation.x = -0.32;
+  armsRobe.castShadow = true;
   const handBridge = new THREE.Mesh(b.handBridgeGeo, b.skinMat);
-  handBridge.position.set(0, -0.22, 0.255);
+  handBridge.position.set(0, -0.22, 0.245);
   handBridge.rotation.x = -0.32;
-  armsPivot.add(armsRobe, sleeveTrim, handBridge);
+  const sleeveL = new THREE.Mesh(b.sleeveTrimGeo, b.solidMat);
+  sleeveL.position.set(-0.26, -0.18, 0.19);
+  sleeveL.rotation.x = -0.45;
+  const sleeveR = new THREE.Mesh(b.sleeveTrimGeo, b.solidMat);
+  sleeveR.position.set(0.26, -0.18, 0.19);
+  sleeveR.rotation.x = -0.45;
+  armsPivot.add(armsRobe, handBridge, sleeveL, sleeveR);
 
   const headPivot = new THREE.Group();
   headPivot.position.set(0, 1.24, 0);
-  group.add(headPivot);
-
-  const head = new THREE.Mesh(b.headAtlasGeo, b.headAtlasMat);
-  head.position.set(0, 0.31, 0);
-  head.castShadow = true;
+  const headAtlas = new THREE.Mesh(b.headAtlasGeo, b.headAtlasMat);
+  headAtlas.position.set(0, 0.31, 0);
+  headAtlas.castShadow = true;
   const nose = new THREE.Mesh(b.noseGeo, b.noseMat);
-  nose.position.set(0, 0.18, 0.29);
+  nose.position.set(0, 0.15, 0.31);
   const headSolid = new THREE.Mesh(b.headSolidGeo, b.solidMat);
-  headPivot.add(head, nose, headSolid);
+  headPivot.add(headAtlas, nose, headSolid);
 
   if (b.hatGeo && b.hatMat) {
-    headPivot.add(new THREE.Mesh(b.hatGeo, b.hatMat));
-  } else if (b.crestGeo) {
+    const hat = new THREE.Mesh(b.hatGeo, b.hatMat);
+    hat.castShadow = true;
+    headPivot.add(hat);
+  }
+  if (b.crestGeo) {
     const crest = new THREE.Mesh(b.crestGeo, b.accentMat);
-    crest.position.set(0, 0.63, 0.28);
-    crest.rotation.z = Math.PI / 4;
+    crest.position.set(0, 0.62, 0.28);
     headPivot.add(crest);
   }
 
+  group.add(bodyRobe, bodySolid, bodyAccent, apron, armsPivot, headPivot);
   group.userData = { headPivot, armsPivot };
 
   const label = new THREE.Sprite(b.labelMat);
-  label.scale.set(1.38, 0.35, 1);
-  label.position.set(0, 2.2, 0);
+  label.scale.set(1.5, 0.36, 1);
+  label.position.set(0, 2.28, 0);
   group.add(label);
 
   return group;
 }
 
+function buildLeaderboardBoardTexture(entries: LeaderboardEntry[]): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 384;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#0b1222';
+    ctx.fillRect(0, 0, 512, 384);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(6, 6, 500, 372);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(12, 12, 488, 360);
+
+    ctx.fillStyle = '#172554';
+    ctx.fillRect(16, 16, 480, 58);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = '24px "Lemon", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('BED BRAWL TOP WINS', 256, 53);
+
+    const rows = entries.slice(0, 6);
+    rows.forEach((row, idx) => {
+      const ry = 90 + idx * 45;
+      ctx.fillStyle = row.isLocal
+        ? 'rgba(251, 191, 36, 0.24)'
+        : idx % 2 === 0
+          ? 'rgba(30, 41, 59, 0.78)'
+          : 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(20, ry, 472, 38);
+
+      ctx.textAlign = 'left';
+      ctx.font = '18px "Lemon", sans-serif';
+      ctx.fillStyle = idx === 0 ? '#facc15' : idx === 1 ? '#e2e8f0' : idx === 2 ? '#fb923c' : '#94a3b8';
+      ctx.fillText(`#${row.rank}`, 30, ry + 26);
+
+      ctx.font = '18px "Lemon", sans-serif';
+      ctx.fillStyle = row.isLocal ? '#fde68a' : '#f8fafc';
+      const label = row.isLocal ? `${row.name} (YOU)` : row.name;
+      ctx.fillText(label.slice(0, 14), 78, ry + 26);
+
+      const lvl = Math.max(1, Math.floor(row.level ?? 1));
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.24)';
+      ctx.fillRect(284, ry + 7, 58, 24);
+      ctx.textAlign = 'center';
+      ctx.font = '13px "Lemon", sans-serif';
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText(`Lv${lvl}`, 313, ry + 24);
+
+      ctx.textAlign = 'right';
+      ctx.font = '17px "Lemon", sans-serif';
+      ctx.fillStyle = '#34d399';
+      ctx.fillText(`${row.wins}W`, 408, ry + 26);
+      ctx.fillStyle = row.tierHex || '#38bdf8';
+      ctx.fillText(`${row.points}RP`, 480, ry + 26);
+    });
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createLobbyStationModel(
   station: LobbyStationSpec,
   assets: SharedAssets3D,
+  leaderboardEntries: LeaderboardEntry[] = [],
 ): {
   group: THREE.Group;
   ringMesh: THREE.Mesh;
@@ -1178,6 +1358,35 @@ export function createLobbyStationModel(
     curtain.position.set(0, 2.35, 0);
     group.add(curtain);
 
+    // Sculpted flanking quartz pillars + emerald rune capstones on portal edges
+    const pillarGeo = new THREE.BoxGeometry(0.42, 4.8, 0.42);
+    const pillarMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: assets.mcTex.quartz,
+      bumpMap: assets.mcTex.stoneBricksBump,
+      bumpScale: 0.04,
+      roughness: 0.45,
+    });
+    const leftPillar = new THREE.Mesh(pillarGeo, pillarMat);
+    leftPillar.position.set(-2.55, 2.4, 0.22);
+    const rightPillar = new THREE.Mesh(pillarGeo, pillarMat);
+    rightPillar.position.set(2.55, 2.4, 0.22);
+
+    const capGeo = new THREE.OctahedronGeometry(0.28, 0);
+    const capMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 0.72,
+      roughness: 0.18,
+      metalness: 0.45,
+      flatShading: true,
+    });
+    const leftCap = new THREE.Mesh(capGeo, capMat);
+    leftCap.position.set(-2.55, 5.05, 0.22);
+    const rightCap = new THREE.Mesh(capGeo, capMat);
+    rightCap.position.set(2.55, 5.05, 0.22);
+    group.add(leftPillar, rightPillar, leftCap, rightCap);
+
     const coreGeo = new THREE.OctahedronGeometry(0.55, 0);
     const coreMat = new THREE.MeshStandardMaterial({
       color: 0x34d399,
@@ -1190,6 +1399,25 @@ export function createLobbyStationModel(
     const portalCore = new THREE.Mesh(coreGeo, coreMat);
     portalCore.position.set(0, 2.35, 0.26);
     group.add(portalCore);
+
+    // Signature Bed Brawl Giant Royal Bed Emblem mounted atop the Play Portal arch
+    const crestGroup = new THREE.Group();
+    crestGroup.position.set(0, 6.25, 0.1);
+    crestGroup.rotation.y = Math.PI * 0.5;
+    crestGroup.scale.setScalar(1.18);
+    const blanketMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      map: assets.mcTex.bedBlanket,
+      bumpMap: assets.mcTex.fabricBump,
+      bumpScale: 0.045,
+      roughness: 0.72,
+    });
+    const bedWood = new THREE.Mesh(assets.bedWoodGeo, assets.woodMat);
+    const bedBlanket = new THREE.Mesh(assets.bedBlanketGeo, blanketMat);
+    bedBlanket.position.set(0, 0.46, -0.28);
+    const bedPillow = new THREE.Mesh(assets.bedPillowGeo, assets.bedPillowMat);
+    crestGroup.add(bedWood, bedBlanket, bedPillow);
+    group.add(crestGroup);
 
     const ringGeo = new THREE.TorusGeometry(1.15, 0.06, 6, 28);
     ringGeo.rotateX(Math.PI / 2);
@@ -1204,14 +1432,256 @@ export function createLobbyStationModel(
     ringMesh.position.y = 0.04;
     group.add(ringMesh);
 
-    const label = createTextSprite(station.title, station.accentHex, assets);
-    label.scale.set(2.1, 0.52, 1);
-    label.position.set(0, 5.2, 0.2);
+    const label = createTextSprite('BED BRAWL × PLAY PORTAL', station.accentHex, assets);
+    label.scale.set(2.8, 0.6, 1);
+    label.position.set(0, 5.15, 0.25);
     group.add(label);
 
-    assets.geometries.push(curtainGeo, coreGeo, ringGeo);
-    assets.materials.push(curtainMat, coreMat, ringMat);
+    assets.geometries.push(curtainGeo, pillarGeo, capGeo, coreGeo, ringGeo);
+    assets.materials.push(curtainMat, pillarMat, capMat, coreMat, blanketMat, ringMat);
     return { group, ringMesh, portalCore };
+  }
+
+  if (station.npcRole === 'chest') {
+    const group = new THREE.Group();
+    const plinthGeo = new THREE.BoxGeometry(1.24, 0.22, 1.24);
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: assets.mcTex.goldBlock,
+      bumpMap: assets.mcTex.metalBump,
+      bumpScale: 0.045,
+      roughness: 0.3,
+      metalness: 0.32,
+    });
+    const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+    plinth.position.y = 0.11;
+
+    const chestBaseGeo = new THREE.BoxGeometry(0.92, 0.52, 0.84);
+    const chestWoodMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: assets.mcTex.wood,
+      bumpMap: assets.mcTex.woodBump,
+      bumpScale: 0.048,
+      roughness: 0.72,
+    });
+    const chestBase = new THREE.Mesh(chestBaseGeo, chestWoodMat);
+    chestBase.position.y = 0.48;
+
+    const chestLidGeo = new THREE.BoxGeometry(0.96, 0.26, 0.88);
+    const chestLid = new THREE.Mesh(chestLidGeo, chestWoodMat);
+    chestLid.position.set(0, 0.84, -0.02);
+    chestLid.rotation.x = -0.18;
+
+    const trimGeo = new THREE.BoxGeometry(0.98, 0.12, 0.9);
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xb45309,
+      emissiveIntensity: 0.32,
+      bumpMap: assets.mcTex.metalBump,
+      bumpScale: 0.035,
+      roughness: 0.22,
+      metalness: 0.52,
+    });
+    const trim = new THREE.Mesh(trimGeo, goldMat);
+    trim.position.y = 0.72;
+
+    const strapGeo = new THREE.BoxGeometry(0.14, 0.58, 0.88);
+    const leftStrap = new THREE.Mesh(strapGeo, goldMat);
+    leftStrap.position.set(-0.34, 0.5, 0);
+    const rightStrap = new THREE.Mesh(strapGeo, goldMat);
+    rightStrap.position.set(0.34, 0.5, 0);
+
+    const lockGeo = new THREE.BoxGeometry(0.18, 0.22, 0.1);
+    const lock = new THREE.Mesh(lockGeo, goldMat);
+    lock.position.set(0, 0.7, 0.44);
+
+    const gemGeo = new THREE.OctahedronGeometry(0.24, 0);
+    const gemMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.85,
+      roughness: 0.14,
+      metalness: 0.4,
+      flatShading: true,
+    });
+    const gem = new THREE.Mesh(gemGeo, gemMat);
+    gem.position.set(0, 1.38, 0);
+
+    const ringGeo = new THREE.RingGeometry(0.68, 0.86, 24);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.025;
+
+    const label = createTextSprite(station.title, station.accentHex, assets);
+    label.scale.set(1.85, 0.46, 1);
+    label.position.set(0, 2.05, 0);
+
+    group.add(plinth, chestBase, chestLid, trim, leftStrap, rightStrap, lock, gem, ringMesh, label);
+    assets.geometries.push(plinthGeo, chestBaseGeo, chestLidGeo, trimGeo, strapGeo, lockGeo, gemGeo, ringGeo);
+    assets.materials.push(plinthMat, chestWoodMat, goldMat, gemMat, ringMat);
+    return { group, ringMesh, portalCore: gem };
+  }
+
+  if (station.npcRole === 'gift') {
+    const group = new THREE.Group();
+    const plinthGeo = new THREE.BoxGeometry(1.16, 0.2, 1.16);
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: assets.mcTex.quartz,
+      bumpMap: assets.mcTex.stoneBricksBump,
+      bumpScale: 0.036,
+      roughness: 0.42,
+    });
+    const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+    plinth.position.y = 0.1;
+
+    const boxGeo = new THREE.BoxGeometry(0.84, 0.72, 0.84);
+    const boxMat = new THREE.MeshStandardMaterial({
+      color: 0xf43f5e,
+      emissive: 0x881337,
+      emissiveIntensity: 0.25,
+      map: assets.mcTex.bedBlanket,
+      bumpMap: assets.mcTex.fabricBump,
+      bumpScale: 0.04,
+      roughness: 0.5,
+    });
+    const box = new THREE.Mesh(boxGeo, boxMat);
+    box.position.y = 0.56;
+
+    const ribbonMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.4,
+      roughness: 0.24,
+      metalness: 0.35,
+    });
+    const ribXGeo = new THREE.BoxGeometry(0.88, 0.76, 0.16);
+    const ribZGeo = new THREE.BoxGeometry(0.16, 0.76, 0.88);
+    const ribX = new THREE.Mesh(ribXGeo, ribbonMat);
+    ribX.position.y = 0.56;
+    const ribZ = new THREE.Mesh(ribZGeo, ribbonMat);
+    ribZ.position.y = 0.56;
+
+    const bowGeo = new THREE.OctahedronGeometry(0.24, 0);
+    const bow = new THREE.Mesh(bowGeo, ribbonMat);
+    bow.position.set(0, 1.26, 0);
+
+    const ringGeo = new THREE.RingGeometry(0.66, 0.84, 24);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.025;
+
+    const label = createTextSprite(station.title, station.accentHex, assets);
+    label.scale.set(1.85, 0.46, 1);
+    label.position.set(0, 2.0, 0);
+
+    group.add(plinth, box, ribX, ribZ, bow, ringMesh, label);
+    assets.geometries.push(plinthGeo, boxGeo, ribXGeo, ribZGeo, bowGeo, ringGeo);
+    assets.materials.push(plinthMat, boxMat, ribbonMat, ringMat);
+    return { group, ringMesh, portalCore: bow };
+  }
+
+  if (station.npcRole === 'leaderboard') {
+    const group = new THREE.Group();
+    const basePlinthGeo = new THREE.BoxGeometry(3.32, 0.22, 0.96);
+    const basePlinthMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: assets.mcTex.quartz,
+      bumpMap: assets.mcTex.stoneBricksBump,
+      bumpScale: 0.036,
+      roughness: 0.42,
+    });
+    const basePlinth = new THREE.Mesh(basePlinthGeo, basePlinthMat);
+    basePlinth.position.y = 0.11;
+
+    const postGeo = new THREE.BoxGeometry(0.24, 2.55, 0.24);
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: assets.mcTex.oakLogSide,
+      bumpMap: assets.mcTex.woodBump,
+      bumpScale: 0.045,
+      roughness: 0.78,
+    });
+    const leftPost = new THREE.Mesh(postGeo, postMat);
+    leftPost.position.set(-1.35, 1.36, 0);
+    const rightPost = new THREE.Mesh(postGeo, postMat);
+    rightPost.position.set(1.35, 1.36, 0);
+
+    const frameGeo = new THREE.BoxGeometry(2.96, 2.05, 0.16);
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.42,
+      metalness: 0.28,
+    });
+    const frame = new THREE.Mesh(frameGeo, frameMat);
+    frame.position.set(0, 1.98, 0);
+
+    const crownTrimGeo = new THREE.BoxGeometry(3.16, 0.16, 0.24);
+    const crownTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: assets.mcTex.goldBlock,
+      bumpMap: assets.mcTex.metalBump,
+      bumpScale: 0.04,
+      roughness: 0.26,
+      metalness: 0.52,
+    });
+    const crownTrim = new THREE.Mesh(crownTrimGeo, crownTrimMat);
+    crownTrim.position.set(0, 3.04, 0);
+
+    const boardTex = buildLeaderboardBoardTexture(leaderboardEntries);
+    const screenGeo = new THREE.PlaneGeometry(2.74, 1.84);
+    const screenMat = new THREE.MeshBasicMaterial({ map: boardTex });
+    const frontScreen = new THREE.Mesh(screenGeo, screenMat);
+    frontScreen.position.set(0, 1.98, 0.09);
+    const backScreen = new THREE.Mesh(screenGeo, screenMat);
+    backScreen.position.set(0, 1.98, -0.09);
+    backScreen.rotation.y = Math.PI;
+
+    const ringGeo = new THREE.RingGeometry(0.85, 1.06, 24);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.025;
+
+    const label = createTextSprite(station.title, station.accentHex, assets);
+    label.scale.set(2.05, 0.48, 1);
+    label.position.set(0, 3.55, 0);
+
+    group.add(
+      basePlinth,
+      leftPost,
+      rightPost,
+      frame,
+      crownTrim,
+      frontScreen,
+      backScreen,
+      ringMesh,
+      label,
+    );
+    assets.geometries.push(basePlinthGeo, postGeo, frameGeo, crownTrimGeo, screenGeo, ringGeo);
+    assets.materials.push(basePlinthMat, postMat, frameMat, crownTrimMat, screenMat, ringMat);
+    assets.textures.push(boardTex);
+    return { group, ringMesh };
   }
 
   const group = createNpcModel(station.npcRole, assets);
@@ -1221,11 +1691,26 @@ export function createLobbyStationModel(
     group.remove(lastChild);
   }
   const label = createTextSprite(station.title, station.accentHex, assets);
-  label.scale.set(1.75, 0.44, 1);
-  label.position.set(0, 2.26, 0);
+  label.scale.set(1.82, 0.45, 1);
+  label.position.set(0, 2.28, 0);
   group.add(label);
 
-  const ringGeo = new THREE.RingGeometry(0.56, 0.72, 24);
+  if (station.action.kind === 'mode') {
+    const padGeo = new THREE.BoxGeometry(1.18, 0.08, 1.18);
+    const padMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: 0.25,
+      roughness: 0.4,
+    });
+    const padMesh = new THREE.Mesh(padGeo, padMat);
+    padMesh.position.y = 0.04;
+    group.add(padMesh);
+    assets.geometries.push(padGeo);
+    assets.materials.push(padMat);
+  }
+
+  const ringGeo = new THREE.RingGeometry(0.58, 0.76, 24);
   ringGeo.rotateX(-Math.PI / 2);
   const ringMat = new THREE.MeshBasicMaterial({
     color: accentHex,
@@ -1235,7 +1720,7 @@ export function createLobbyStationModel(
     depthWrite: false,
   });
   const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-  ringMesh.position.y = 0.025;
+  ringMesh.position.y = 0.095;
   group.add(ringMesh);
 
   assets.geometries.push(ringGeo);
@@ -1284,19 +1769,26 @@ export function createForgeModel(
           ? assets.mcTex.diamondOre
           : assets.mcTex.emeraldOre
         : assets.mcTex.forgeBlock,
-      roughness: 0.6,
+      bumpMap: isGem ? assets.mcTex.crystalBump : assets.mcTex.metalBump,
+      bumpScale: 0.055,
+      roughness: 0.52,
+      metalness: isGem ? 0.25 : 0.42,
     });
     assets.materials.push(ringMat, rimMat);
     if (isGem) assets.materials.push(crystalMat);
 
     const crystalGeo = isGem
-      ? new THREE.OctahedronGeometry(0.36, 0)
+      ? new THREE.OctahedronGeometry(0.38, 0)
       : type === 'gold'
         ? assets.itemGeos.goldIngot
         : assets.itemGeos.ironIngot;
-    const ringGeo = new THREE.TorusGeometry(isGem ? 0.46 : 0.38, 0.036, 6, 18);
+    const ringGeo = new THREE.TorusGeometry(isGem ? 0.48 : 0.39, 0.04, 6, 20);
     ringGeo.rotateX(Math.PI / 2);
-    const rimGeo = new THREE.BoxGeometry(isGem ? 0.86 : 0.72, 0.08, isGem ? 0.86 : 0.72);
+    const w = isGem ? 0.88 : 0.74;
+    const rimGeo = mergeTransformedGeometries([
+      { geo: new THREE.BoxGeometry(w, 0.09, w), pos: [0, 0.045, 0], disposeSource: true },
+      { geo: new THREE.BoxGeometry(w * 0.68, 0.08, w * 0.68), pos: [0, 0.11, 0], disposeSource: true },
+    ]);
     assets.geometries.push(ringGeo, rimGeo);
     if (isGem) assets.geometries.push(crystalGeo);
 
@@ -1319,14 +1811,14 @@ export function createForgeModel(
       crystalMat,
       labelMat,
       isGem,
-      baseY: isGem ? 1.32 : 0.72,
+      baseY: isGem ? 1.36 : 0.76,
     };
     assets.forgeBundles[type] = b;
   }
 
   const group = new THREE.Group();
   const rim = new THREE.Mesh(b.rimGeo, b.rimMat);
-  rim.position.y = 0.04;
+  rim.position.y = 0;
   group.add(rim);
 
   const crystal = new THREE.Mesh(b.crystalGeo, b.crystalMat);
@@ -1923,6 +2415,26 @@ export function createActorModelRig(
   };
 }
 
+export function setRigNameTag(
+  rig: ActorModelRig,
+  displayName: string,
+  colorHex: string,
+  assets: SharedAssets3D,
+): void {
+  const cleanName = displayName.trim() || 'Player';
+  const sig = `${cleanName}|${colorHex}`;
+  if (rig.group.userData.nameTagSig === sig && rig.nameTagSprite) return;
+  rig.group.userData.nameTagSig = sig;
+  if (rig.nameTagSprite) {
+    rig.nameTagSprite.parent?.remove(rig.nameTagSprite);
+  }
+  const sprite = createTextSprite(cleanName, colorHex, assets);
+  sprite.scale.set(1.38, 0.32, 1);
+  sprite.position.set(0, 2.26, 0);
+  rig.group.add(sprite);
+  rig.nameTagSprite = sprite;
+}
+
 export function applyMinecraftBotSkin(
   rig: ActorModelRig,
   variant: MinecraftBotSkinId,
@@ -1993,12 +2505,7 @@ export function applyMinecraftBotSkin(
   rig.armbandMat.color.setHex(getColorHexCached(teamColor));
   rig.teamArmband.visible = true;
 
-  if (!rig.nameTagSprite) {
-    rig.nameTagSprite = createTextSprite(displayName.toUpperCase(), teamColor, assets);
-    rig.nameTagSprite.scale.set(1.18, 0.29, 1);
-    rig.nameTagSprite.position.set(0, 0.21, 0);
-    rig.hpBarBg.add(rig.nameTagSprite);
-  }
+  setRigNameTag(rig, displayName.toUpperCase(), teamColor, assets);
   rig.lastEquip = undefined;
 }
 
@@ -2654,7 +3161,7 @@ export function createCloudCluster(assets: SharedAssets3D): THREE.Group {
 }
 
 export function createSkyDome(assets: SharedAssets3D): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(180, 24, 16);
+  const geo = new THREE.SphereGeometry(180, 28, 18);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -2677,9 +3184,16 @@ export function createSkyDome(assets: SharedAssets3D): THREE.Mesh {
       uniform vec3 midColor;
       uniform vec3 bottomColor;
       void main() {
-        float h = normalize(vWorldPos).y;
+        vec3 dir = normalize(vWorldPos);
+        float h = dir.y;
         vec3 col = mix(midColor, topColor, smoothstep(0.0, 0.65, max(0.0, h)));
         col = mix(col, bottomColor, smoothstep(0.0, -0.45, min(0.0, h)));
+        float horizonGlow = pow(1.0 - min(1.0, abs(h)), 5.0);
+        col = mix(col, bottomColor * 1.08 + vec3(0.06, 0.05, 0.03), horizonGlow * 0.28);
+        vec3 sunDir = normalize(vec3(0.45, 0.56, 0.42));
+        float sunAmt = max(dot(dir, sunDir), 0.0);
+        col += vec3(1.0, 0.94, 0.78) * pow(sunAmt, 14.0) * 0.22;
+        col += vec3(1.0, 0.98, 0.9) * smoothstep(0.992, 0.9985, sunAmt) * 0.65;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -2687,4 +3201,235 @@ export function createSkyDome(assets: SharedAssets3D): THREE.Mesh {
   assets.geometries.push(geo);
   assets.materials.push(mat);
   return new THREE.Mesh(geo, mat);
+}
+
+/**
+ * Architectural Great Hall accents placed outside walkable courtyard paths:
+ * heraldic wall shields/banners along east/west colonnade, forged iron corner braziers,
+ * and chandelier crystal pendants overhead.
+ */
+export function createCastleHallDecorGroup(assets: SharedAssets3D): THREE.Group {
+  const group = new THREE.Group();
+
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    bumpMap: assets.mcTex.metalBump,
+    bumpScale: 0.05,
+    roughness: 0.42,
+    metalness: 0.65,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    bumpMap: assets.mcTex.metalBump,
+    bumpScale: 0.04,
+    roughness: 0.26,
+    metalness: 0.62,
+  });
+  const bannerMat = new THREE.MeshStandardMaterial({
+    color: 0xb91c1c,
+    map: assets.mcTex.bedBlanket,
+    bumpMap: assets.mcTex.fabricBump,
+    bumpScale: 0.04,
+    roughness: 0.82,
+  });
+  const emberMat = new THREE.MeshStandardMaterial({
+    color: 0xfb923c,
+    emissive: 0xf97316,
+    emissiveIntensity: 1.15,
+    roughness: 0.35,
+    flatShading: true,
+  });
+  const crystalMat = new THREE.MeshStandardMaterial({
+    color: 0x34d399,
+    emissive: 0x10b981,
+    emissiveIntensity: 0.78,
+    roughness: 0.16,
+    metalness: 0.35,
+    flatShading: true,
+  });
+  assets.materials.push(ironMat, goldMat, bannerMat, emberMat, crystalMat);
+
+  const standGeo = new THREE.BoxGeometry(0.58, 0.24, 0.58);
+  const legGeo = new THREE.BoxGeometry(0.42, 0.52, 0.42);
+  const bowlGeo = new THREE.BoxGeometry(0.66, 0.18, 0.66);
+  const flameGeo = new THREE.OctahedronGeometry(0.24, 0);
+  const rodGeo = new THREE.BoxGeometry(0.12, 0.12, 1.35);
+  const clothGeo = new THREE.BoxGeometry(0.08, 2.25, 1.05);
+  const shieldGeo = new THREE.BoxGeometry(0.12, 0.68, 0.56);
+  const dropGeo = new THREE.OctahedronGeometry(0.28, 0);
+  assets.geometries.push(standGeo, legGeo, bowlGeo, flameGeo, rodGeo, clothGeo, shieldGeo, dropGeo);
+
+  // 4 Sculpted Forged Iron Braziers in outer corners clear of paths & spawns
+  const brazierCoords: Array<[number, number]> = [
+    [8.5, 9.5],
+    [26.5, 9.5],
+    [8.5, 25.5],
+    [26.5, 25.5],
+  ];
+  for (const [bx, bz] of brazierCoords) {
+    const b = new THREE.Group();
+    b.position.set(bx, 6, bz);
+    const s = new THREE.Mesh(standGeo, ironMat);
+    s.position.y = 0.12;
+    const l = new THREE.Mesh(legGeo, ironMat);
+    l.position.y = 0.5;
+    const bowl = new THREE.Mesh(bowlGeo, ironMat);
+    bowl.position.y = 0.85;
+    const flame = new THREE.Mesh(flameGeo, emberMat);
+    flame.position.y = 1.06;
+    flame.scale.set(0.85, 1.3, 0.85);
+    b.add(s, l, bowl, flame);
+    group.add(b);
+  }
+
+  // 4 Royal Heraldic Banners + Gold Shields flanking the Great Hall colonnade
+  const bannerPlacements: Array<[number, number, number]> = [
+    [4.48, 12.5, 1],
+    [4.48, 22.5, 1],
+    [30.52, 12.5, -1],
+    [30.52, 22.5, -1],
+  ];
+  for (const [wx, wz, dirX] of bannerPlacements) {
+    const wg = new THREE.Group();
+    wg.position.set(wx, 10.6, wz);
+    const rod = new THREE.Mesh(rodGeo, goldMat);
+    rod.position.set(dirX * 0.08, 1.18, 0);
+    const cloth = new THREE.Mesh(clothGeo, bannerMat);
+    cloth.position.set(dirX * 0.06, 0, 0);
+    const shield = new THREE.Mesh(shieldGeo, goldMat);
+    shield.position.set(dirX * 0.12, 0.28, 0);
+    wg.add(rod, cloth, shield);
+    group.add(wg);
+  }
+
+  // Overhead Emerald Skyforge Drops suspended from each Great Hall Chandelier
+  for (const cz of [12.5, 18.5, 24.5]) {
+    const gem = new THREE.Mesh(dropGeo, crystalMat);
+    gem.position.set(17.5, 11.45, cz);
+    gem.scale.set(0.82, 1.45, 0.82);
+    group.add(gem);
+  }
+
+  return group;
+}
+
+/**
+ * Biome-specific architectural corner monument placed at outer island corners.
+ */
+export function createBiomeCornerPillarModel(
+  themeId: MapThemeId,
+  accentHex: number,
+  assets: SharedAssets3D,
+): THREE.Group {
+  const group = new THREE.Group();
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: accentHex,
+    emissive: accentHex,
+    emissiveIntensity: 0.65,
+    roughness: 0.2,
+    metalness: 0.35,
+    flatShading: true,
+  });
+  const baseMat =
+    themeId === 'sakura_dojo'
+      ? assets.blockMats.red_sandstone
+      : themeId === 'frostspire'
+        ? assets.blockMats.ice_bricks
+        : themeId === 'sunstone'
+          ? assets.blockMats.sandstone
+          : themeId === 'void_citadel'
+            ? assets.blockMats.purpur_block
+            : themeId === 'obsidian_caldera'
+              ? assets.blockMats.nether_bricks
+              : themeId === 'emerald_jungle'
+                ? assets.blockMats.stone_bricks
+                : themeId === 'cyber_grid'
+                  ? assets.blockMats.quartz
+                  : assets.blockMats.stone_bricks;
+  const shaftMat =
+    themeId === 'sakura_dojo' || themeId === 'skyforge'
+      ? assets.woodMat
+      : themeId === 'frostspire'
+        ? assets.blockMats.packed_ice
+        : themeId === 'obsidian_caldera'
+          ? assets.blockMats.obsidian
+          : themeId === 'cyber_grid'
+            ? assets.blockMats.diamond_block
+            : Array.isArray(baseMat)
+              ? assets.woodMat
+              : baseMat;
+  const matBase = Array.isArray(baseMat) ? assets.woodMat : baseMat;
+
+  const plinthGeo = new THREE.BoxGeometry(0.84, 0.26, 0.84);
+  const colGeo = new THREE.BoxGeometry(0.42, 1.55, 0.42);
+  const capGeo = new THREE.BoxGeometry(0.72, 0.22, 0.72);
+  const shardGeo = new THREE.OctahedronGeometry(0.24, 0);
+  assets.geometries.push(plinthGeo, colGeo, capGeo, shardGeo);
+  assets.materials.push(accentMat);
+
+  const plinth = new THREE.Mesh(plinthGeo, matBase);
+  plinth.position.y = 0.13;
+  const col = new THREE.Mesh(colGeo, shaftMat);
+  col.position.y = 1.02;
+  const cap = new THREE.Mesh(capGeo, matBase);
+  cap.position.y = 1.88;
+  const shard = new THREE.Mesh(shardGeo, accentMat);
+  shard.position.y = 2.34;
+  shard.scale.set(0.85, 1.35, 0.85);
+
+  group.add(plinth, col, cap, shard);
+  return group;
+}
+
+/**
+ * Team Keep Heraldic Corner Brazier-Banner landmark positioned on base keep outer corners.
+ */
+export function createTeamCornerBannerModel(
+  teamColor: string,
+  assets: SharedAssets3D,
+): THREE.Group {
+  const group = new THREE.Group();
+  const hex = getColorHexCached(teamColor);
+
+  const flagMat = new THREE.MeshStandardMaterial({
+    color: hex,
+    map: assets.mcTex.bedBlanket,
+    bumpMap: assets.mcTex.fabricBump,
+    bumpScale: 0.04,
+    roughness: 0.82,
+  });
+  const gemMat = new THREE.MeshStandardMaterial({
+    color: hex,
+    emissive: hex,
+    emissiveIntensity: 0.58,
+    roughness: 0.2,
+    metalness: 0.3,
+    flatShading: true,
+  });
+  assets.materials.push(flagMat, gemMat);
+
+  const plinthGeo = new THREE.BoxGeometry(0.68, 0.24, 0.68);
+  const poleGeo = new THREE.BoxGeometry(0.16, 2.35, 0.16);
+  const armGeo = new THREE.BoxGeometry(0.76, 0.12, 0.12);
+  const flagGeo = new THREE.BoxGeometry(0.62, 1.25, 0.08);
+  const finialGeo = new THREE.OctahedronGeometry(0.18, 0);
+  assets.geometries.push(plinthGeo, poleGeo, armGeo, flagGeo, finialGeo);
+
+  const matStone = Array.isArray(assets.blockMats.stone_bricks)
+    ? assets.woodMat
+    : assets.blockMats.stone_bricks;
+
+  const plinth = new THREE.Mesh(plinthGeo, matStone);
+  plinth.position.y = 0.12;
+  const pole = new THREE.Mesh(poleGeo, assets.woodMat);
+  pole.position.y = 1.32;
+  const arm = new THREE.Mesh(armGeo, assets.woodMat);
+  arm.position.set(0.32, 2.38, 0);
+  const flag = new THREE.Mesh(flagGeo, flagMat);
+  flag.position.set(0.36, 1.72, 0);
+  const finial = new THREE.Mesh(finialGeo, gemMat);
+  finial.position.y = 2.66;
+
+  group.add(plinth, pole, arm, flag, finial);
+  return group;
 }

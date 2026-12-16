@@ -7,7 +7,12 @@ export type MapThemeId =
   | 'frostspire'
   | 'sunstone'
   | 'void_citadel'
-  | 'obsidian_caldera';
+  | 'obsidian_caldera'
+  | 'sakura_dojo'
+  | 'emerald_jungle'
+  | 'cyber_grid';
+
+export type MapChoice = MapThemeId | 'random';
 
 export type ResourceType = 'iron' | 'gold' | 'diamond' | 'emerald';
 
@@ -15,12 +20,13 @@ export type GamePhase = 'title' | 'lobby' | 'playing' | 'paused' | 'gameover';
 
 export type LobbyInteractKind =
   | { kind: 'mode'; mode: GameMode }
-  | { kind: 'kits' }
   | { kind: 'map_cycle' }
   | { kind: 'online' }
   | { kind: 'avatar' }
   | { kind: 'rank' }
   | { kind: 'admin' }
+  | { kind: 'crates' }
+  | { kind: 'codes' }
   | { kind: 'portal' };
 
 export interface LobbyStationSpec {
@@ -32,7 +38,7 @@ export interface LobbyStationSpec {
   subtitle: string;
   accentHex: string;
   action: LobbyInteractKind;
-  npcRole: 'shop' | 'upgrades' | 'portal';
+  npcRole: 'shop' | 'upgrades' | 'portal' | 'chest' | 'leaderboard' | 'gift';
 }
 
 export type CameraMode = 'first_person' | 'third_person_back' | 'third_person_front';
@@ -75,31 +81,11 @@ export type BlockKind =
   | 'nether_bricks'
   | 'magma_block';
 
-export type KitPassiveId =
-  | 'rage_blade'
-  | 'bulk_builder'
-  | 'eagle_eye'
-  | 'ember_ward'
-  | 'shadow_step'
-  | 'forge_overclock'
-  | 'vampiric_strikes';
+export type KitPassiveId = 'none';
 
-export type KitActiveId =
-  | 'leap_slam'
-  | 'instant_bridge'
-  | 'arrow_volley'
-  | 'fireball_volley'
-  | 'blink_step'
-  | 'healing_totem'
-  | 'shockwave_push';
+export type KitActiveId = 'none';
 
-export type StarterId =
-  | 'iron_blade'
-  | 'builder_pack'
-  | 'archer_pack'
-  | 'pyro_pack'
-  | 'pearl_pack'
-  | 'chain_pack';
+export type StarterId = 'standard_pack';
 
 export type KitIconKey = 'sword' | 'bricks' | 'bow' | 'flame' | 'ghost' | 'wrench' | 'crown';
 
@@ -113,7 +99,6 @@ export interface KitConfig {
   active: KitActiveId;
   starter: StarterId;
   price?: number;
-  isCustom?: boolean;
 }
 
 export interface CoinRewardBreakdown {
@@ -123,6 +108,7 @@ export interface CoinRewardBreakdown {
   participationCoins: number;
   victoryCoins: number;
   total: number;
+  gemsEarned: number;
 }
 
 export type ShopCategory =

@@ -10,11 +10,15 @@ import {
   AVATAR_PANTS_COLORS,
   AVATAR_SKIN_TONES,
   type AvatarConfig,
+  type CosmeticItemDef,
   DEFAULT_AVATAR,
   getCapeHex,
+  getCosmeticDef,
+  isCosmeticOwned,
   type MinecraftSkinData,
   type MinecraftSkinModel,
   randomizeAvatarConfig,
+  sanitizeAvatarWithOwnership,
 } from '../game/avatar';
 import {
   importMinecraftSkinFile,
@@ -24,6 +28,11 @@ import {
 
 interface Props {
   initialAvatar: AvatarConfig;
+  coins: number;
+  gems: number;
+  unlockedCosmetics: string[];
+  onUnlockWithCoins: (cosmeticId: string) => { ok: boolean; reason?: string };
+  onUnlockWithGems: (cosmeticId: string) => { ok: boolean; reason?: string };
   onClose: () => void;
   onSave: (avatar: AvatarConfig) => void;
 }
@@ -367,10 +376,20 @@ const MinecraftSkinBodyCanvas: React.FC<{
   );
 };
 
-export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave }) => {
+export const AvatarModal: React.FC<Props> = ({
+  initialAvatar,
+  coins,
+  gems,
+  unlockedCosmetics,
+  onUnlockWithCoins,
+  onUnlockWithGems,
+  onClose,
+  onSave,
+}) => {
   const [draft, setDraft] = useState<AvatarConfig>(() => ({ ...initialAvatar }));
   const [angle, setAngle] = useState<PreviewAngle>('front');
   const [skinError, setSkinError] = useState<string | null>(null);
+  const [shopFeedback, setShopFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -388,6 +407,18 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
   const importedSkin = draft.minecraftSkin ?? null;
   const capeHex = getCapeHex(draft.cape, draft.primaryColor);
 
+  const lockedPreviewItems: CosmeticItemDef[] = (
+    [
+      { slot: 'hairStyle' as const, itemId: draft.hairStyle },
+      { slot: 'accessory' as const, itemId: draft.accessory },
+      { slot: 'outfit' as const, itemId: draft.outfit },
+      { slot: 'cape' as const, itemId: draft.cape },
+    ]
+  )
+    .filter(({ slot, itemId }) => !isCosmeticOwned(slot, itemId, unlockedCosmetics))
+    .map(({ slot, itemId }) => getCosmeticDef(slot, itemId))
+    .filter((d): d is CosmeticItemDef => Boolean(d));
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -395,24 +426,39 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
       role="dialog"
       aria-modal="true"
       aria-labelledby="avatar-modal-title"
+      data-cosmetics-modal="true"
     >
       <div className="w-full max-w-4xl rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl text-slate-100 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
             <h2 id="avatar-modal-title" className="font-display text-2xl font-bold text-white">
-              Customize Your Avatar
+              Cosmetics Shop &amp; Wardrobe
             </h2>
             <p className="text-sm text-slate-400">
-              Import a Minecraft skin (.png) or style your own warrior live across every match.
+              Spend Coins &amp; Gems to unlock hairstyles, headgear, outfits &amp; capes, or import a Minecraft skin (.png).
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
-          >
-            Cancel
-          </button>
+          <div className="flex items-center gap-2">
+            <span
+              data-cosmetics-coins="true"
+              className="rounded-lg border border-yellow-500/40 bg-slate-950 px-3 py-1.5 font-mono-num text-xs font-extrabold text-yellow-300"
+            >
+              {coins}c
+            </span>
+            <span
+              data-cosmetics-gems="true"
+              className="rounded-lg border border-cyan-500/40 bg-slate-950 px-3 py-1.5 font-mono-num text-xs font-extrabold text-cyan-300"
+            >
+              {gems}g
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
 
         <div className="mt-5 grid gap-6 md:grid-cols-[240px_1fr]">
@@ -466,7 +512,8 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
                 type="button"
                 onClick={() => {
                   setSkinError(null);
-                  setDraft(randomizeAvatarConfig());
+                  setShopFeedback(null);
+                  setDraft(randomizeAvatarConfig(unlockedCosmetics));
                 }}
                 className="flex-1 rounded-lg border border-sky-500/40 bg-sky-500/15 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
               >
@@ -633,20 +680,37 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
             <div>
               <span className="block text-xs font-semibold text-slate-300 mb-2">Hairstyle</span>
               <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                {AVATAR_HAIRSTYLES.map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    onClick={() => setDraft((d) => ({ ...d, hairStyle: h.id }))}
-                    className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
-                      draft.hairStyle === h.id
-                        ? 'border-amber-400 bg-slate-800 text-amber-300'
-                        : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    {h.label}
-                  </button>
-                ))}
+                {AVATAR_HAIRSTYLES.map((h) => {
+                  const def = getCosmeticDef('hairStyle', h.id);
+                  const owned = isCosmeticOwned('hairStyle', h.id, unlockedCosmetics);
+                  return (
+                    <button
+                      key={h.id}
+                      type="button"
+                      data-cosmetic-option={def?.id ?? `hairStyle:${h.id}`}
+                      onClick={() => {
+                        setShopFeedback(null);
+                        setDraft((d) => ({ ...d, hairStyle: h.id }));
+                      }}
+                      className={`rounded-lg border px-2 py-2 text-left text-xs font-semibold transition-colors ${
+                        draft.hairStyle === h.id
+                          ? owned
+                            ? 'border-amber-400 bg-slate-800 text-amber-300'
+                            : 'border-sky-400 bg-slate-800 text-sky-200'
+                          : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="truncate">{h.label}</div>
+                      <div className="mt-0.5 font-mono-num text-[10px]">
+                        {owned ? (
+                          <span className="text-emerald-400">{def && def.coinPrice > 0 ? 'OWNED' : 'FREE'}</span>
+                        ) : (
+                          <span className="text-yellow-300">{def?.coinPrice}c / {def?.gemPrice}g</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
               {draft.hairStyle !== 'none' && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -674,20 +738,37 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
                 Headgear & Crown
               </span>
               <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                {AVATAR_ACCESSORIES.map((acc) => (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    onClick={() => setDraft((d) => ({ ...d, accessory: acc.id }))}
-                    className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
-                      draft.accessory === acc.id
-                        ? 'border-amber-400 bg-slate-800 text-amber-300'
-                        : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    {acc.label}
-                  </button>
-                ))}
+                {AVATAR_ACCESSORIES.map((acc) => {
+                  const def = getCosmeticDef('accessory', acc.id);
+                  const owned = isCosmeticOwned('accessory', acc.id, unlockedCosmetics);
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      data-cosmetic-option={def?.id ?? `accessory:${acc.id}`}
+                      onClick={() => {
+                        setShopFeedback(null);
+                        setDraft((d) => ({ ...d, accessory: acc.id }));
+                      }}
+                      className={`rounded-lg border px-2 py-2 text-left text-xs font-semibold transition-colors ${
+                        draft.accessory === acc.id
+                          ? owned
+                            ? 'border-amber-400 bg-slate-800 text-amber-300'
+                            : 'border-sky-400 bg-slate-800 text-sky-200'
+                          : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="truncate">{acc.label}</div>
+                      <div className="mt-0.5 font-mono-num text-[10px]">
+                        {owned ? (
+                          <span className="text-emerald-400">{def && def.coinPrice > 0 ? 'OWNED' : 'FREE'}</span>
+                        ) : (
+                          <span className="text-yellow-300">{def?.coinPrice}c / {def?.gemPrice}g</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -695,21 +776,40 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
             <div>
               <span className="block text-xs font-semibold text-slate-300 mb-2">Outfit Style</span>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {AVATAR_OUTFITS.map((o) => (
-                  <button
-                    key={o.id}
-                    type="button"
-                    onClick={() => setDraft((d) => ({ ...d, outfit: o.id }))}
-                    className={`rounded-lg border p-2.5 text-left transition-colors ${
-                      draft.outfit === o.id
-                        ? 'border-amber-400 bg-slate-800'
-                        : 'border-slate-800 bg-slate-950 hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="text-xs font-bold text-white">{o.label}</div>
-                    <div className="mt-0.5 text-[10px] text-slate-400">{o.desc}</div>
-                  </button>
-                ))}
+                {AVATAR_OUTFITS.map((o) => {
+                  const def = getCosmeticDef('outfit', o.id);
+                  const owned = isCosmeticOwned('outfit', o.id, unlockedCosmetics);
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      data-cosmetic-option={def?.id ?? `outfit:${o.id}`}
+                      onClick={() => {
+                        setShopFeedback(null);
+                        setDraft((d) => ({ ...d, outfit: o.id }));
+                      }}
+                      className={`rounded-lg border p-2.5 text-left transition-colors ${
+                        draft.outfit === o.id
+                          ? owned
+                            ? 'border-amber-400 bg-slate-800'
+                            : 'border-sky-400 bg-slate-800'
+                          : 'border-slate-800 bg-slate-950 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-white truncate">{o.label}</span>
+                        <span className="font-mono-num text-[10px] shrink-0">
+                          {owned ? (
+                            <span className="text-emerald-400">{def && def.coinPrice > 0 ? 'OWNED' : 'FREE'}</span>
+                          ) : (
+                            <span className="text-yellow-300">{def?.coinPrice}c</span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-400">{o.desc}</div>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -763,33 +863,129 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
                 Back Cape {draft.cape !== 'none' && '(Switch to Back view to inspect)'}
               </span>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {AVATAR_CAPES.map((cp) => (
-                  <button
-                    key={cp.id}
-                    type="button"
-                    onClick={() => {
-                      setDraft((d) => ({ ...d, cape: cp.id }));
-                      if (cp.id !== 'none') setAngle('back');
-                    }}
-                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
-                      draft.cape === cp.id
-                        ? 'border-amber-400 bg-slate-800 text-amber-300'
-                        : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    <span
-                      className="h-3.5 w-3.5 rounded-sm border border-slate-600 shrink-0"
-                      style={{ backgroundColor: cp.hex ?? 'transparent' }}
-                    />
-                    <span>{cp.label}</span>
-                  </button>
-                ))}
+                {AVATAR_CAPES.map((cp) => {
+                  const def = getCosmeticDef('cape', cp.id);
+                  const owned = isCosmeticOwned('cape', cp.id, unlockedCosmetics);
+                  return (
+                    <button
+                      key={cp.id}
+                      type="button"
+                      data-cosmetic-option={def?.id ?? `cape:${cp.id}`}
+                      onClick={() => {
+                        setShopFeedback(null);
+                        setDraft((d) => ({ ...d, cape: cp.id }));
+                        if (cp.id !== 'none') setAngle('back');
+                      }}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                        draft.cape === cp.id
+                          ? owned
+                            ? 'border-amber-400 bg-slate-800 text-amber-300'
+                            : 'border-sky-400 bg-slate-800 text-sky-200'
+                          : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="h-3.5 w-3.5 rounded-sm border border-slate-600 shrink-0"
+                          style={{ backgroundColor: cp.hex ?? 'transparent' }}
+                        />
+                        <span className="truncate">{cp.label}</span>
+                      </span>
+                      <span className="font-mono-num text-[10px] shrink-0">
+                        {owned ? (
+                          <span className="text-emerald-400">{def && def.coinPrice > 0 ? 'OWNED' : 'FREE'}</span>
+                        ) : (
+                          <span className="text-yellow-300">{def?.coinPrice}c</span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
         </div>
 
-        <div className="mt-6 flex items-center justify-end gap-3 border-t border-slate-800 pt-4">
+        {shopFeedback && (
+          <div
+            role="status"
+            className={`mt-4 rounded-lg border px-3 py-2 text-xs font-bold ${
+              shopFeedback.ok
+                ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-200'
+                : 'border-rose-500/40 bg-rose-950/60 text-rose-200'
+            }`}
+          >
+            {shopFeedback.text}
+          </div>
+        )}
+
+        {lockedPreviewItems.length > 0 && (
+          <div className="mt-4 space-y-2 rounded-xl border border-amber-500/40 bg-slate-950/90 p-3">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Previewing Locked Cosmetics — Buy to Equip in Matches
+            </div>
+            {lockedPreviewItems.map((def) => (
+              <div
+                key={def.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/90 px-3 py-2 text-xs"
+              >
+                <div>
+                  <span className="font-bold text-white">{def.label}</span>
+                  <span className="ml-2 uppercase text-[10px] font-bold text-sky-300">
+                    {def.rarity}
+                  </span>
+                  <div className="text-[11px] text-slate-400">{def.description}</div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-buy-cosmetic-coins={def.id}
+                    disabled={coins < def.coinPrice}
+                    onClick={() => {
+                      const res = onUnlockWithCoins(def.id);
+                      setShopFeedback({
+                        ok: res.ok,
+                        text: res.ok
+                          ? `Unlocked ${def.label} for ${def.coinPrice} Coins!`
+                          : res.reason ?? `Need ${def.coinPrice} Coins`,
+                      });
+                    }}
+                    className={`rounded-lg px-3 py-1.5 font-mono-num text-xs font-extrabold transition-colors ${
+                      coins >= def.coinPrice
+                        ? 'bg-yellow-400 text-slate-950 hover:bg-yellow-300'
+                        : 'border border-slate-700 bg-slate-900 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    Buy {def.coinPrice}c
+                  </button>
+                  <button
+                    type="button"
+                    data-buy-cosmetic-gems={def.id}
+                    disabled={gems < def.gemPrice}
+                    onClick={() => {
+                      const res = onUnlockWithGems(def.id);
+                      setShopFeedback({
+                        ok: res.ok,
+                        text: res.ok
+                          ? `Unlocked ${def.label} for ${def.gemPrice} Gems!`
+                          : res.reason ?? `Need ${def.gemPrice} Gems`,
+                      });
+                    }}
+                    className={`rounded-lg px-3 py-1.5 font-mono-num text-xs font-extrabold transition-colors ${
+                      gems >= def.gemPrice
+                        ? 'bg-cyan-400 text-slate-950 hover:bg-cyan-300'
+                        : 'border border-slate-700 bg-slate-900 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    Buy {def.gemPrice}g
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-5 flex items-center justify-end gap-3 border-t border-slate-800 pt-4">
           <button
             type="button"
             data-controller-back="true"
@@ -802,10 +998,10 @@ export const AvatarModal: React.FC<Props> = ({ initialAvatar, onClose, onSave })
             type="button"
             data-avatar-save="true"
             data-controller-start="true"
-            onClick={() => onSave(draft)}
+            onClick={() => onSave(sanitizeAvatarWithOwnership(draft, unlockedCosmetics))}
             className="rounded-lg bg-amber-500 px-6 py-2.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400"
           >
-            Save & Equip Avatar
+            {lockedPreviewItems.length > 0 ? 'Save Owned & Equip' : 'Save & Equip Avatar'}
           </button>
         </div>
       </div>

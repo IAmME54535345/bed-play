@@ -10,7 +10,6 @@ export type KeybindAction =
   | 'sprint'
   | 'sneak'
   | 'inventory'
-  | 'ability'
   | 'camera'
   | 'mute'
   | 'altUse';
@@ -45,7 +44,6 @@ export const DEFAULT_KEYBINDS: KeybindMap = {
   sprint: 'ControlLeft',
   sneak: 'ShiftLeft',
   inventory: 'KeyT',
-  ability: 'KeyQ',
   camera: 'F5',
   mute: 'KeyM',
   altUse: 'KeyF',
@@ -83,7 +81,6 @@ export const KEYBIND_ACTIONS: KeybindActionMeta[] = [
   { id: 'sprint', label: 'Sprint', group: 'Movement' },
   { id: 'sneak', label: 'Sneak / Bridge Edge', group: 'Movement' },
   { id: 'inventory', label: 'Edit Inventory', group: 'Menus & Actions' },
-  { id: 'ability', label: 'Kit Ability', group: 'Menus & Actions' },
   { id: 'altUse', label: 'Place / Use Alt Key', group: 'Menus & Actions' },
   { id: 'camera', label: 'Toggle Perspective', group: 'Menus & Actions' },
   { id: 'mute', label: 'Mute Audio', group: 'Menus & Actions' },

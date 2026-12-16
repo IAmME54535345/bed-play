@@ -40,6 +40,7 @@ export interface MinecraftTextures {
   lantern: THREE.CanvasTexture;
   wood: THREE.CanvasTexture;
   wool: THREE.CanvasTexture;
+  bedBlanket: THREE.CanvasTexture;
   clay: THREE.CanvasTexture;
   endstone: THREE.CanvasTexture;
   obsidian: THREE.CanvasTexture;
@@ -65,6 +66,12 @@ export interface MinecraftTextures {
   magmaEmissive: THREE.CanvasTexture;
   tntSide: THREE.CanvasTexture;
   tntTop: THREE.CanvasTexture;
+  stoneBump: THREE.CanvasTexture;
+  stoneBricksBump: THREE.CanvasTexture;
+  woodBump: THREE.CanvasTexture;
+  fabricBump: THREE.CanvasTexture;
+  metalBump: THREE.CanvasTexture;
+  crystalBump: THREE.CanvasTexture;
   villagerSkin: THREE.CanvasTexture;
   villagerFace: THREE.CanvasTexture;
   villagerShopRobe: THREE.CanvasTexture;
@@ -104,58 +111,71 @@ export function createMinecraftTextures(): MinecraftTextures {
     return t;
   };
 
-  // 1. Grass Top (lush layered pixel blades & subtle highlights)
-  const [gTopC, gTop] = makeCanvas(16);
+  const gVal = (v: number) => `rgb(${v},${v},${v})`;
+
+  // 1. Grass Top (32x32 lush clover tufts, varied blades & subtle sunlight dappling)
+  const [gTopC, gTop] = makeCanvas(32);
   const randG = seededRand(101);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randG();
-      const cluster = ((x * 3 + y * 5) % 7 === 0) && r > 0.45;
-      gTop.fillStyle = cluster
-        ? '#86e266'
-        : r < 0.22
-          ? '#469c35'
-          : r < 0.58
-            ? '#57b340'
-            : r < 0.86
-              ? '#6ac44e'
-              : '#7bd45e';
+      const tuft = (x * 5 + y * 7) % 13 === 0 && r > 0.35;
+      const flower = (x * 11 + y * 3) % 47 === 0 && r > 0.68;
+      gTop.fillStyle = flower
+        ? '#bae6fd'
+        : tuft
+          ? '#92ee6f'
+          : r < 0.2
+            ? '#3e9230'
+            : r < 0.55
+              ? '#54b03e'
+              : r < 0.85
+                ? '#68c34c'
+                : '#7cd65e';
       gTop.fillRect(x, y, 1, 1);
     }
   }
   const grassTop = reg(gTopC);
 
-  // 2. Grass Side & Dirt Bottom (pebbled dirt + organic overhanging grass lip + under-lip shadow)
-  const [gSideC, gSide] = makeCanvas(16);
-  const [dirtC, dirt] = makeCanvas(16);
+  // 2. Grass Side & Dirt Bottom (32x32 pebbled rich earth + layered grass fringe + under-lip shadow)
+  const [gSideC, gSide] = makeCanvas(32);
+  const [dirtC, dirt] = makeCanvas(32);
   const randD = seededRand(202);
-  const overhangHeights = [3, 4, 3, 2, 3, 4, 5, 3, 2, 3, 4, 4, 3, 2, 3, 4];
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  const overhang32 = [
+    6, 7, 8, 7, 5, 4, 6, 8, 9, 7, 5, 6, 8, 7, 6, 5,
+    4, 6, 8, 7, 5, 6, 7, 9, 8, 6, 5, 7, 8, 6, 5, 6,
+  ];
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randD();
-      const isPebble = r > 0.91;
+      const isPebble = r > 0.92;
+      const isRoot = !isPebble && r < 0.08 && y > 6;
       const dCol = isPebble
-        ? '#9b948c'
-        : r < 0.22
-          ? '#634127'
-          : r < 0.55
-            ? '#795132'
-            : r < 0.82
-              ? '#8a5e3c'
-              : '#996a46';
+        ? '#9ca3af'
+        : isRoot
+          ? '#52341d'
+          : r < 0.24
+            ? '#644127'
+            : r < 0.56
+              ? '#795132'
+              : r < 0.84
+                ? '#8b5e3c'
+                : '#9b6d48';
       dirt.fillStyle = dCol;
       dirt.fillRect(x, y, 1, 1);
 
-      const grassDrop = overhangHeights[x] ?? 3;
+      const grassDrop = overhang32[x] ?? 6;
       if (y < grassDrop) {
         gSide.fillStyle =
-          y === 0
-            ? (randD() > 0.4 ? '#7bd45e' : '#6ac44e')
+          y <= 1
+            ? randD() > 0.35
+              ? '#80da62'
+              : '#68c34c'
             : y === grassDrop - 1
-              ? '#428e33'
-              : '#56b13f';
+              ? '#3f8c30'
+              : '#55b03e';
       } else if (y === grassDrop) {
-        gSide.fillStyle = '#4e321d';
+        gSide.fillStyle = '#482d18';
       } else {
         gSide.fillStyle = dCol;
       }
@@ -165,261 +185,344 @@ export function createMinecraftTextures(): MinecraftTextures {
   const grassSide = reg(gSideC);
   const dirtBottom = reg(dirtC);
 
-  // 3. Stone / Cobblestone (faceted cobble outlines & subtle mineral grain)
-  const [stoneC, stoneCtx] = makeCanvas(16);
+  // 3. Cobblestone / Stone + Stone Bump Map (32x32 faceted stones + mortar channels)
+  const [stoneC, stoneCtx] = makeCanvas(32);
+  const [stBumpC, stBump] = makeCanvas(32);
   const randS = seededRand(303);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randS();
-      stoneCtx.fillStyle = r < 0.18 ? '#6d757f' : r < 0.55 ? '#848d98' : r < 0.85 ? '#96a0ab' : '#a8b2bd';
+      const lum = r < 0.2 ? 170 : r < 0.55 ? 195 : r < 0.85 ? 215 : 235;
+      stoneCtx.fillStyle = r < 0.18 ? '#69727d' : r < 0.55 ? '#828b96' : r < 0.85 ? '#96a0ab' : '#aab4bf';
       stoneCtx.fillRect(x, y, 1, 1);
+      stBump.fillStyle = gVal(lum);
+      stBump.fillRect(x, y, 1, 1);
     }
   }
-  stoneCtx.fillStyle = '#5c636d';
-  stoneCtx.fillRect(0, 4, 16, 1);
-  stoneCtx.fillRect(0, 11, 16, 1);
-  stoneCtx.fillRect(5, 0, 1, 5);
-  stoneCtx.fillRect(12, 4, 1, 7);
-  stoneCtx.fillRect(3, 11, 1, 5);
-  stoneCtx.fillRect(10, 11, 1, 5);
-  stoneCtx.fillStyle = '#b9c2cc';
-  stoneCtx.fillRect(1, 5, 10, 1);
-  stoneCtx.fillRect(1, 12, 8, 1);
+  const cobbleMortarH = [0, 8, 16, 24];
+  for (const my of cobbleMortarH) {
+    stoneCtx.fillStyle = '#535b66';
+    stoneCtx.fillRect(0, my, 32, 1);
+    stoneCtx.fillStyle = '#bac3cd';
+    stoneCtx.fillRect(0, (my + 1) % 32, 32, 1);
+    stBump.fillStyle = gVal(55);
+    stBump.fillRect(0, my, 32, 2);
+    stBump.fillStyle = gVal(245);
+    stBump.fillRect(0, (my + 2) % 32, 32, 1);
+  }
+  for (const [vx, vy, vh] of [
+    [10, 0, 8],
+    [22, 0, 8],
+    [5, 8, 8],
+    [18, 8, 8],
+    [13, 16, 8],
+    [27, 16, 8],
+    [7, 24, 8],
+    [21, 24, 8],
+  ]) {
+    stoneCtx.fillStyle = '#535b66';
+    stoneCtx.fillRect(vx, vy, 2, vh);
+    stBump.fillStyle = gVal(55);
+    stBump.fillRect(vx, vy, 2, vh);
+  }
   const stone = reg(stoneC);
+  const stoneBump = reg(stBumpC, false);
 
-  // 3b. Stone Bricks (Minecraft Hypixel Castle Masonry with bevel + cracks)
-  const [sbC, sbCtx] = makeCanvas(16);
+  // 3b. Stone Bricks + Stone Bricks Bump Map (32x32 Royal Castle Masonry with bevels, cracks & moss fleck)
+  const [sbC, sbCtx] = makeCanvas(32);
+  const [sbBumpC, sbBump] = makeCanvas(32);
   const randSB = seededRand(313);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randSB();
-      sbCtx.fillStyle = r < 0.22 ? '#6e7680' : r < 0.68 ? '#828b96' : '#949ea8';
+      sbCtx.fillStyle = r < 0.2 ? '#6f7884' : r < 0.65 ? '#848e9a' : r < 0.9 ? '#96a0ac' : '#a3adb8';
       sbCtx.fillRect(x, y, 1, 1);
+      const bVal = r < 0.25 ? 190 : r < 0.72 ? 215 : 235;
+      sbBump.fillStyle = gVal(bVal);
+      sbBump.fillRect(x, y, 1, 1);
     }
   }
-  // Mortar seams
-  sbCtx.fillStyle = '#4c535c';
-  sbCtx.fillRect(0, 7, 16, 1);
-  sbCtx.fillRect(0, 15, 16, 1);
-  sbCtx.fillRect(7, 0, 1, 8);
-  sbCtx.fillRect(15, 8, 1, 8);
-  // Top bevel highlight + bottom shadow along each brick course
-  sbCtx.fillStyle = '#aeb7c2';
-  sbCtx.fillRect(0, 0, 7, 1);
-  sbCtx.fillRect(8, 0, 8, 1);
-  sbCtx.fillRect(0, 8, 15, 1);
-  sbCtx.fillStyle = '#606872';
-  sbCtx.fillRect(0, 6, 16, 1);
-  sbCtx.fillRect(0, 14, 16, 1);
-  // Subtle brick crack accent
-  sbCtx.fillStyle = '#58606a';
-  sbCtx.fillRect(3, 2, 1, 2);
-  sbCtx.fillRect(4, 4, 2, 1);
-  sbCtx.fillRect(11, 10, 1, 2);
-  const stoneBricks = reg(sbC);
+  // Horizontal & staggered vertical mortar courses (16px tall bricks)
+  for (const my of [14, 30]) {
+    sbCtx.fillStyle = '#474f58';
+    sbCtx.fillRect(0, my, 32, 2);
+    sbCtx.fillStyle = '#b9c2cd';
+    sbCtx.fillRect(0, (my + 2) % 32, 32, 2);
+    sbCtx.fillStyle = '#5d6671';
+    sbCtx.fillRect(0, (my - 1 + 32) % 32, 32, 1);
 
-  // 4. Bedrock (interlocking dark basalt veins)
-  const [bedC, bedCtx] = makeCanvas(16);
+    sbBump.fillStyle = gVal(35);
+    sbBump.fillRect(0, my, 32, 2);
+    sbBump.fillStyle = gVal(252);
+    sbBump.fillRect(0, (my + 2) % 32, 32, 2);
+  }
+  sbCtx.fillStyle = '#474f58';
+  sbCtx.fillRect(14, 0, 2, 15);
+  sbCtx.fillRect(30, 16, 2, 15);
+  sbCtx.fillStyle = '#b9c2cd';
+  sbCtx.fillRect(16, 2, 1, 12);
+  sbCtx.fillRect(0, 18, 1, 12);
+  sbBump.fillStyle = gVal(35);
+  sbBump.fillRect(14, 0, 2, 15);
+  sbBump.fillRect(30, 16, 2, 15);
+  // Crisp masonry cracks
+  sbCtx.fillStyle = '#555d68';
+  sbCtx.fillRect(5, 4, 2, 4);
+  sbCtx.fillRect(7, 7, 3, 2);
+  sbCtx.fillRect(21, 20, 2, 4);
+  sbCtx.fillRect(23, 23, 3, 1);
+  sbBump.fillStyle = gVal(70);
+  sbBump.fillRect(5, 4, 2, 4);
+  sbBump.fillRect(7, 7, 3, 2);
+  sbBump.fillRect(21, 20, 2, 4);
+  const stoneBricks = reg(sbC);
+  const stoneBricksBump = reg(sbBumpC, false);
+
+  // 4. Bedrock (32x32 deep basalt striations)
+  const [bedC, bedCtx] = makeCanvas(32);
   const randB = seededRand(404);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randB();
-      bedCtx.fillStyle = r < 0.25 ? '#141a24' : r < 0.55 ? '#263142' : r < 0.85 ? '#3a4759' : '#536275';
+      bedCtx.fillStyle = r < 0.25 ? '#121822' : r < 0.55 ? '#232e3f' : r < 0.85 ? '#394659' : '#536377';
       bedCtx.fillRect(x, y, 1, 1);
     }
   }
-  bedCtx.fillStyle = '#111827';
-  bedCtx.fillRect(2, 3, 4, 2);
-  bedCtx.fillRect(9, 10, 5, 2);
+  bedCtx.fillStyle = '#0e131c';
+  bedCtx.fillRect(4, 6, 8, 3);
+  bedCtx.fillRect(18, 19, 9, 3);
   const bedrock = reg(bedC);
 
-  // 5. Oak Log (deep bark ridges on side, concentric growth rings + heartwood on top)
-  const [logSC, logS] = makeCanvas(16);
-  const [logTC, logT] = makeCanvas(16);
+  // 5. Oak Log (32x32 deep bark furrows on side, detailed concentric rings on top)
+  const [logSC, logS] = makeCanvas(32);
+  const [logTC, logT] = makeCanvas(32);
   const randL = seededRand(505);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
-      const ridge = x % 4 === 0 || (x % 4 === 2 && y % 5 === 0);
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
+      const ridge = x % 6 === 0 || (x % 6 === 3 && y % 9 <= 1);
       const r = randL();
       logS.fillStyle = ridge
-        ? '#452f1b'
-        : r < 0.35
-          ? '#593e24'
-          : r < 0.78
-            ? '#6c4d2e'
-            : '#7a5937';
+        ? '#422c19'
+        : x % 6 === 1
+          ? '#7f5e3a'
+          : r < 0.35
+            ? '#593e24'
+            : r < 0.78
+              ? '#6c4d2e'
+              : '#7a5937';
       logS.fillRect(x, y, 1, 1);
 
-      const dist = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
+      const dist = Math.max(Math.abs(x - 15.5), Math.abs(y - 15.5));
       logT.fillStyle =
-        dist > 6.3
-          ? '#4b331d'
-          : dist > 5.2
-            ? '#634528'
-            : dist > 3.9
-              ? '#bfa06b'
-              : dist > 2.4
-                ? '#9f7543'
-                : dist > 1.2
-                  ? '#b88d55'
-                  : '#845d31';
+        dist > 13
+          ? '#47301b'
+          : dist > 11
+            ? '#644628'
+            : dist > 8.5
+              ? '#c5a56f'
+              : dist > 5.5
+                ? '#a17744'
+                : dist > 3
+                  ? '#be9259'
+                  : '#825b30';
       logT.fillRect(x, y, 1, 1);
     }
   }
   const oakLogSide = reg(logSC);
   const oakLogTop = reg(logTC);
 
-  // 6. Quartz (smooth carved marble frame with inner shadow & corner gleam)
-  const [qC, qCtx] = makeCanvas(16);
-  qCtx.fillStyle = '#f3efe6';
-  qCtx.fillRect(0, 0, 16, 16);
-  qCtx.fillStyle = '#ddd7ca';
-  qCtx.fillRect(0, 15, 16, 1);
-  qCtx.fillRect(15, 0, 1, 16);
+  // 6. Quartz (32x32 carved Royal Marble with chamfered frame & fine hairline veining)
+  const [qC, qCtx] = makeCanvas(32);
+  qCtx.fillStyle = '#f4f0e8';
+  qCtx.fillRect(0, 0, 32, 32);
+  qCtx.fillStyle = '#dcd5c6';
+  qCtx.fillRect(0, 30, 32, 2);
+  qCtx.fillRect(30, 0, 2, 32);
   qCtx.fillStyle = '#ffffff';
-  qCtx.fillRect(0, 0, 15, 1);
-  qCtx.fillRect(0, 0, 1, 15);
-  qCtx.fillStyle = '#e2ddd1';
-  qCtx.fillRect(3, 3, 10, 10);
-  qCtx.fillStyle = '#ebe6db';
-  qCtx.fillRect(4, 4, 8, 8);
+  qCtx.fillRect(0, 0, 30, 2);
+  qCtx.fillRect(0, 0, 2, 30);
+  qCtx.fillStyle = '#e4dfd3';
+  qCtx.fillRect(5, 5, 22, 22);
+  qCtx.fillStyle = '#efeae0';
+  qCtx.fillRect(7, 7, 18, 18);
+  // Subtle marble vein
+  qCtx.fillStyle = '#dcd6c8';
+  qCtx.fillRect(9, 12, 6, 1);
+  qCtx.fillRect(14, 13, 5, 1);
+  qCtx.fillRect(18, 14, 4, 1);
   const quartz = reg(qC);
 
-  // 6b. Base Lantern (iron frame, rivets & warm glowing amber core)
-  const [lanC, lanCtx] = makeCanvas(16);
-  lanCtx.fillStyle = '#1e293b';
-  lanCtx.fillRect(0, 0, 16, 16);
+  // 6b. Base Lantern (32x32 wrought-iron lattice & glowing warm amber hearth core)
+  const [lanC, lanCtx] = makeCanvas(32);
+  lanCtx.fillStyle = '#182232';
+  lanCtx.fillRect(0, 0, 32, 32);
   lanCtx.fillStyle = '#475569';
-  lanCtx.fillRect(1, 1, 1, 1);
-  lanCtx.fillRect(14, 1, 1, 1);
-  lanCtx.fillRect(1, 14, 1, 1);
-  lanCtx.fillRect(14, 14, 1, 1);
+  lanCtx.fillRect(2, 2, 2, 2);
+  lanCtx.fillRect(28, 2, 2, 2);
+  lanCtx.fillRect(2, 28, 2, 2);
+  lanCtx.fillRect(28, 28, 2, 2);
   lanCtx.fillStyle = '#d97706';
-  lanCtx.fillRect(2, 2, 12, 12);
+  lanCtx.fillRect(4, 4, 24, 24);
   lanCtx.fillStyle = '#fbbf24';
-  lanCtx.fillRect(3, 3, 10, 10);
+  lanCtx.fillRect(6, 6, 20, 20);
   lanCtx.fillStyle = '#fef08a';
-  lanCtx.fillRect(5, 5, 6, 6);
+  lanCtx.fillRect(9, 9, 14, 14);
   lanCtx.fillStyle = '#ffffff';
-  lanCtx.fillRect(7, 7, 2, 2);
-  lanCtx.fillStyle = '#334155';
-  lanCtx.fillRect(7, 0, 2, 16);
-  lanCtx.fillRect(0, 7, 16, 2);
+  lanCtx.fillRect(13, 13, 6, 6);
+  lanCtx.fillStyle = '#1e293b';
+  lanCtx.fillRect(14, 0, 4, 32);
+  lanCtx.fillRect(0, 14, 32, 4);
+  lanCtx.fillStyle = '#475569';
+  lanCtx.fillRect(15, 0, 1, 32);
+  lanCtx.fillRect(0, 15, 32, 1);
   const lantern = reg(lanC);
 
-  // 7. Oak Planks (Wood with dark grooves, top bevel highlights, staggered plank joints)
-  const [wC, wCtx] = makeCanvas(16);
+  // 7. Oak Planks + Wood Bump Map (32x32 timber grain, bevel grooves, knots & pegs)
+  const [wC, wCtx] = makeCanvas(32);
+  const [wBumpC, wBump] = makeCanvas(32);
   const randW = seededRand(606);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
-      if (y % 4 === 0) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
+      const plankRow = Math.floor(y / 8);
+      const jointX = plankRow === 0 ? 16 : plankRow === 1 ? 6 : plankRow === 2 ? 24 : 12;
+      if (y % 8 === 0) {
+        wCtx.fillStyle = '#5e3e1e';
+        wBump.fillStyle = gVal(35);
+      } else if (x === jointX || x === jointX + 1) {
         wCtx.fillStyle = '#684522';
-      } else if (
-        (y < 4 && x === 8) ||
-        (y >= 4 && y < 8 && x === 3) ||
-        (y >= 8 && y < 12 && x === 12) ||
-        (y >= 12 && x === 6)
-      ) {
-        wCtx.fillStyle = '#6f4b26';
-      } else if (y % 4 === 1) {
-        wCtx.fillStyle = randW() > 0.35 ? '#c6965c' : '#b7884f';
+        wBump.fillStyle = gVal(55);
+      } else if (y % 8 === 1) {
+        wCtx.fillStyle = randW() > 0.35 ? '#cca064' : '#bd8e54';
+        wBump.fillStyle = gVal(246);
       } else {
+        const grain = ((x + plankRow * 5) % 9 === 0 && randW() > 0.35);
         const r = randW();
-        wCtx.fillStyle = r < 0.32 ? '#986e3d' : r < 0.72 ? '#aa7c47' : '#b88850';
+        wCtx.fillStyle = grain ? '#8b6335' : r < 0.32 ? '#986e3d' : r < 0.72 ? '#aa7c47' : '#bb8b52';
+        wBump.fillStyle = gVal(grain ? 165 : r < 0.45 ? 195 : 225);
       }
       wCtx.fillRect(x, y, 1, 1);
+      wBump.fillRect(x, y, 1, 1);
     }
   }
   const wood = reg(wC);
+  const woodBump = reg(wBumpC, false);
 
-  // 8. Wool (neutral white cross-stitch weave so setColorAt dyes vividly to Red/Blue/Green/Yellow)
-  const [woolC, woolCtx] = makeCanvas(16);
+  // 8. Wool + Fabric Bump + Quilted Bed Blanket (32x32 woven fibers)
+  const [woolC, woolCtx] = makeCanvas(32);
+  const [fabBumpC, fabBump] = makeCanvas(32);
   const randWl = seededRand(707);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randWl();
-      const stitch = ((x + y) % 2 === 0 && (x % 4 === 0 || y % 4 === 0));
-      woolCtx.fillStyle = stitch
-        ? '#cfcfcf'
+      const weave = (x % 4 === 0 && y % 2 === 0) || (y % 4 === 0 && x % 2 === 1);
+      woolCtx.fillStyle = weave
+        ? '#d4d4d8'
         : r < 0.25
-          ? '#dedede'
+          ? '#e4e4e7'
           : r < 0.68
-            ? '#f0f0f0'
+            ? '#f4f4f5'
             : '#ffffff';
       woolCtx.fillRect(x, y, 1, 1);
+      fabBump.fillStyle = gVal(weave ? 110 : r < 0.5 ? 185 : 230);
+      fabBump.fillRect(x, y, 1, 1);
     }
   }
   const wool = reg(woolC);
+  const fabricBump = reg(fabBumpC, false);
 
-  // 9. Hardened Clay (chamfered smooth terracotta tile)
-  const [clayC, clayCtx] = makeCanvas(16);
+  // 8b. Quilted Bed Blanket (32x32 neutral white diamond quilt + stitched hem)
+  const [bbC, bbCtx] = makeCanvas(32);
+  bbCtx.drawImage(woolC, 0, 0);
+  bbCtx.fillStyle = '#d4d4d8';
+  for (let i = 0; i < 32; i++) {
+    bbCtx.fillRect(i, i, 1, 1);
+    bbCtx.fillRect(31 - i, i, 1, 1);
+    bbCtx.fillRect((i + 16) % 32, i, 1, 1);
+    bbCtx.fillRect((31 - i + 16) % 32, i, 1, 1);
+  }
+  bbCtx.fillStyle = '#ffffff';
+  bbCtx.fillRect(0, 0, 32, 3);
+  bbCtx.fillRect(0, 29, 32, 3);
+  const bedBlanket = reg(bbC);
+
+  // 9. Hardened Clay (32x32 chamfered terracotta)
+  const [clayC, clayCtx] = makeCanvas(32);
   const randCl = seededRand(808);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randCl();
       clayCtx.fillStyle = r < 0.28 ? '#d1cbc5' : r < 0.72 ? '#e2ddd7' : '#efebe6';
       clayCtx.fillRect(x, y, 1, 1);
     }
   }
-  clayCtx.fillStyle = 'rgba(0,0,0,0.09)';
-  clayCtx.fillRect(0, 15, 16, 1);
-  clayCtx.fillRect(15, 0, 1, 16);
-  clayCtx.fillStyle = 'rgba(255,255,255,0.25)';
-  clayCtx.fillRect(0, 0, 15, 1);
+  clayCtx.fillStyle = 'rgba(0,0,0,0.1)';
+  clayCtx.fillRect(0, 30, 32, 2);
+  clayCtx.fillRect(30, 0, 2, 32);
+  clayCtx.fillStyle = 'rgba(255,255,255,0.28)';
+  clayCtx.fillRect(0, 0, 30, 2);
   const clay = reg(clayC);
 
-  // 10. Endstone (pitted craters + cream sandstone palette)
-  const [endC, endCtx] = makeCanvas(16);
+  // 10. Endstone (32x32 pitted cream craters)
+  const [endC, endCtx] = makeCanvas(32);
   const randE = seededRand(909);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randE();
       endCtx.fillStyle = r < 0.16 ? '#bab679' : r < 0.55 ? '#dfdca0' : r < 0.85 ? '#ebe8b4' : '#f7f5cc';
       endCtx.fillRect(x, y, 1, 1);
     }
   }
-  endCtx.fillStyle = '#c4c082';
-  endCtx.fillRect(2, 3, 3, 2);
-  endCtx.fillRect(9, 2, 2, 2);
-  endCtx.fillRect(5, 9, 3, 2);
-  endCtx.fillRect(11, 11, 3, 2);
+  for (const [cx, cy, cw, ch] of [
+    [4, 6, 5, 4],
+    [18, 4, 4, 4],
+    [10, 18, 6, 4],
+    [22, 22, 5, 4],
+  ]) {
+    endCtx.fillStyle = '#c1bd7d';
+    endCtx.fillRect(cx, cy, cw, ch);
+    endCtx.fillStyle = '#f8f6d2';
+    endCtx.fillRect(cx, cy + ch, cw, 1);
+  }
   const endstone = reg(endC);
 
-  // 11. Obsidian (deep volcanic basalt with amethyst crystalline veins)
-  const [obsC, obsCtx] = makeCanvas(16);
+  // 11. Obsidian (32x32 volcanic glass + bright amethyst crystalline veins)
+  const [obsC, obsCtx] = makeCanvas(32);
   const randO = seededRand(1010);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randO();
       obsCtx.fillStyle =
-        r < 0.36 ? '#0e0918' : r < 0.7 ? '#1b1230' : r < 0.88 ? '#311f57' : r < 0.96 ? '#53328f' : '#7c4dff';
+        r < 0.36 ? '#0e0918' : r < 0.7 ? '#1b1230' : r < 0.88 ? '#311f57' : r < 0.96 ? '#53328f' : '#8b5cf6';
       obsCtx.fillRect(x, y, 1, 1);
     }
   }
-  obsCtx.fillStyle = '#6d3fc9';
-  obsCtx.fillRect(3, 3, 2, 1);
-  obsCtx.fillRect(4, 4, 2, 1);
-  obsCtx.fillRect(10, 10, 2, 1);
-  obsCtx.fillRect(11, 11, 2, 1);
+  obsCtx.fillStyle = '#7c3aed';
+  obsCtx.fillRect(5, 6, 5, 2);
+  obsCtx.fillRect(8, 8, 4, 2);
+  obsCtx.fillRect(19, 20, 5, 2);
+  obsCtx.fillRect(22, 22, 4, 2);
+  obsCtx.fillStyle = '#ddd6fe';
+  obsCtx.fillRect(6, 6, 2, 1);
+  obsCtx.fillRect(20, 20, 2, 1);
   const obsidian = reg(obsC);
 
-  // 12. Blast-Proof Glass (crisp beveled frame + corner studs + diagonal streaks)
-  const [glC, glCtx] = makeCanvas(16);
+  // 12. Blast-Proof Glass (32x32 crisp corner rivets + frosted bevel + sheen streaks)
+  const [glC, glCtx] = makeCanvas(32);
   glCtx.fillStyle = 'rgba(186, 230, 253, 0.22)';
-  glCtx.fillRect(0, 0, 16, 16);
+  glCtx.fillRect(0, 0, 32, 32);
   glCtx.strokeStyle = '#e0f2fe';
-  glCtx.lineWidth = 1;
-  glCtx.strokeRect(0.5, 0.5, 15, 15);
+  glCtx.lineWidth = 2;
+  glCtx.strokeRect(1, 1, 30, 30);
   glCtx.fillStyle = '#93c5fd';
-  glCtx.fillRect(1, 1, 1, 1);
-  glCtx.fillRect(14, 1, 1, 1);
-  glCtx.fillRect(1, 14, 1, 1);
-  glCtx.fillRect(14, 14, 1, 1);
-  glCtx.fillStyle = 'rgba(255,255,255,0.82)';
-  glCtx.fillRect(3, 3, 2, 1);
-  glCtx.fillRect(2, 4, 2, 1);
-  glCtx.fillRect(9, 11, 3, 1);
-  glCtx.fillRect(11, 10, 2, 1);
+  glCtx.fillRect(3, 3, 2, 2);
+  glCtx.fillRect(27, 3, 2, 2);
+  glCtx.fillRect(3, 27, 2, 2);
+  glCtx.fillRect(27, 27, 2, 2);
+  glCtx.fillStyle = 'rgba(255,255,255,0.85)';
+  glCtx.fillRect(6, 6, 4, 2);
+  glCtx.fillRect(4, 8, 4, 2);
+  glCtx.fillRect(19, 22, 5, 2);
+  glCtx.fillRect(22, 20, 4, 2);
   const glass = reg(glC);
 
   // 13. Ladder
@@ -436,391 +539,399 @@ export function createMinecraftTextures(): MinecraftTextures {
   }
   const ladder = reg(ladC);
 
-  // 14. Diamond Block, Emerald Block & Authentic Minecraft Ore Blocks
-  const [diaC, diaCtx] = makeCanvas(16);
-  diaCtx.fillStyle = '#14b8a6';
-  diaCtx.fillRect(0, 0, 16, 16);
+  // Shared Metal & Crystal Bump Maps (32x32)
+  const [metBumpC, metBump] = makeCanvas(32);
+  metBump.fillStyle = gVal(215);
+  metBump.fillRect(0, 0, 32, 32);
+  metBump.fillStyle = gVal(85);
+  metBump.fillRect(0, 0, 32, 2);
+  metBump.fillRect(0, 30, 32, 2);
+  metBump.fillRect(0, 0, 2, 32);
+  metBump.fillRect(30, 0, 2, 32);
+  metBump.fillStyle = gVal(140);
+  metBump.fillRect(5, 5, 22, 22);
+  metBump.fillStyle = gVal(240);
+  metBump.fillRect(7, 7, 18, 18);
+  const metalBump = reg(metBumpC, false);
+
+  const [cryBumpC, cryBump] = makeCanvas(32);
+  const randCry = seededRand(1122);
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
+      const diag = Math.abs((x - y + 32) % 16 - 8);
+      const val = Math.max(90, Math.min(250, 140 + diag * 11 + Math.round((randCry() - 0.5) * 30)));
+      cryBump.fillStyle = gVal(val);
+      cryBump.fillRect(x, y, 1, 1);
+    }
+  }
+  const crystalBump = reg(cryBumpC, false);
+
+  // 14. Diamond Block, Emerald Block & Authentic Minecraft Ore Blocks (32x32 faceted shine)
+  const [diaC, diaCtx] = makeCanvas(32);
+  diaCtx.fillStyle = '#0d9488';
+  diaCtx.fillRect(0, 0, 32, 32);
   diaCtx.fillStyle = '#2dd4bf';
-  diaCtx.fillRect(1, 1, 14, 14);
+  diaCtx.fillRect(2, 2, 28, 28);
   diaCtx.fillStyle = '#67e8f9';
-  diaCtx.fillRect(2, 2, 12, 12);
+  diaCtx.fillRect(4, 4, 24, 24);
   diaCtx.fillStyle = '#22d3ee';
-  diaCtx.fillRect(4, 4, 8, 8);
+  diaCtx.fillRect(8, 8, 16, 16);
   diaCtx.fillStyle = '#cffafe';
-  diaCtx.fillRect(2, 2, 5, 2);
-  diaCtx.fillRect(2, 2, 2, 5);
-  diaCtx.fillRect(9, 10, 4, 3);
+  diaCtx.fillRect(5, 5, 9, 3);
+  diaCtx.fillRect(5, 5, 3, 9);
+  diaCtx.fillRect(19, 20, 7, 5);
   diaCtx.fillStyle = '#ffffff';
-  diaCtx.fillRect(3, 3, 2, 1);
-  diaCtx.fillRect(11, 11, 1, 1);
-  diaCtx.fillStyle = '#0e7490';
-  diaCtx.fillRect(0, 15, 16, 1);
-  diaCtx.fillRect(15, 0, 1, 16);
+  diaCtx.fillRect(6, 6, 4, 2);
+  diaCtx.fillRect(22, 22, 2, 2);
   diaCtx.strokeStyle = '#0f766e';
-  diaCtx.lineWidth = 1;
-  diaCtx.strokeRect(0.5, 0.5, 15, 15);
+  diaCtx.lineWidth = 2;
+  diaCtx.strokeRect(1, 1, 30, 30);
   const diamondBlock = reg(diaC);
 
-  const [emC, emCtx] = makeCanvas(16);
+  const [emC, emCtx] = makeCanvas(32);
   emCtx.fillStyle = '#047857';
-  emCtx.fillRect(0, 0, 16, 16);
+  emCtx.fillRect(0, 0, 32, 32);
   emCtx.fillStyle = '#10b981';
-  emCtx.fillRect(1, 1, 14, 14);
+  emCtx.fillRect(2, 2, 28, 28);
   emCtx.fillStyle = '#34d399';
-  emCtx.fillRect(2, 2, 12, 12);
+  emCtx.fillRect(4, 4, 24, 24);
   emCtx.fillStyle = '#059669';
-  emCtx.fillRect(4, 4, 8, 8);
+  emCtx.fillRect(8, 8, 16, 16);
   emCtx.fillStyle = '#a7f3d0';
-  emCtx.fillRect(3, 3, 4, 2);
-  emCtx.fillRect(3, 3, 2, 4);
-  emCtx.fillRect(9, 9, 3, 3);
+  emCtx.fillRect(6, 6, 8, 3);
+  emCtx.fillRect(6, 6, 3, 8);
+  emCtx.fillRect(18, 18, 6, 6);
   emCtx.fillStyle = '#ffffff';
-  emCtx.fillRect(4, 4, 1, 1);
-  emCtx.fillRect(10, 10, 1, 1);
-  emCtx.fillStyle = '#065f46';
-  emCtx.fillRect(0, 15, 16, 1);
-  emCtx.fillRect(15, 0, 1, 16);
+  emCtx.fillRect(7, 7, 3, 2);
+  emCtx.fillRect(20, 20, 2, 2);
   emCtx.strokeStyle = '#064e3b';
-  emCtx.lineWidth = 1;
-  emCtx.strokeRect(0.5, 0.5, 15, 15);
+  emCtx.lineWidth = 2;
+  emCtx.strokeRect(1, 1, 30, 30);
   const emeraldBlock = reg(emC);
 
-  const paintStoneBase = (ctx: CanvasRenderingContext2D, seedNum: number) => {
+  const paintStoneBase32 = (ctx: CanvasRenderingContext2D, seedNum: number) => {
     const rnd = seededRand(seedNum);
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
+    for (let y = 0; y < 32; y++) {
+      for (let x = 0; x < 32; x++) {
         const r = rnd();
         ctx.fillStyle = r < 0.22 ? '#6b7280' : r < 0.62 ? '#7f8793' : r < 0.88 ? '#919aa6' : '#9ca5b1';
         ctx.fillRect(x, y, 1, 1);
       }
     }
-    // Stone micro-cracks
-    ctx.fillStyle = '#5b626d';
-    ctx.fillRect(2, 1, 3, 1);
-    ctx.fillRect(10, 14, 4, 1);
-    ctx.fillRect(1, 10, 1, 3);
+    ctx.fillStyle = '#555d68';
+    ctx.fillRect(4, 3, 5, 2);
+    ctx.fillRect(20, 26, 7, 2);
+    ctx.fillRect(2, 18, 2, 6);
   };
 
-  // 14b. Iron Ore (Minecraft raw iron peach-tan mineral nuggets in stone)
-  const [irOreC, irOreCtx] = makeCanvas(16);
-  paintStoneBase(irOreCtx, 1811);
+  // 14b. Iron Ore (32x32)
+  const [irOreC, irOreCtx] = makeCanvas(32);
+  paintStoneBase32(irOreCtx, 1811);
   for (const [ox, oy, w, h] of [
-    [2, 3, 4, 3],
-    [9, 2, 4, 2],
-    [6, 7, 5, 3],
-    [2, 11, 3, 3],
-    [10, 11, 4, 3],
+    [4, 6, 7, 5],
+    [18, 4, 8, 4],
+    [12, 14, 9, 6],
+    [4, 22, 6, 5],
+    [20, 21, 7, 6],
   ]) {
-    irOreCtx.fillStyle = '#525864';
-    irOreCtx.fillRect(ox - 1, oy - 1, w + 1, h + 1);
-    irOreCtx.fillStyle = '#af8265';
+    irOreCtx.fillStyle = '#474f5c';
+    irOreCtx.fillRect(ox - 1, oy - 1, w + 2, h + 2);
+    irOreCtx.fillStyle = '#b48363';
     irOreCtx.fillRect(ox, oy, w, h);
-    irOreCtx.fillStyle = '#e2b99b';
-    irOreCtx.fillRect(ox, oy, Math.max(1, w - 1), Math.max(1, h - 1));
-    irOreCtx.fillStyle = '#f6dfcc';
-    irOreCtx.fillRect(ox, oy, 1, 1);
+    irOreCtx.fillStyle = '#e4bc9f';
+    irOreCtx.fillRect(ox, oy, Math.max(2, w - 2), Math.max(2, h - 2));
+    irOreCtx.fillStyle = '#fae5d3';
+    irOreCtx.fillRect(ox, oy, 2, 2);
   }
   const ironOre = reg(irOreC);
 
-  // 14c. Gold Ore (gleaming golden nuggets embedded in stone)
-  const [auOreC, auOreCtx] = makeCanvas(16);
-  paintStoneBase(auOreCtx, 1822);
+  // 14c. Gold Ore (32x32)
+  const [auOreC, auOreCtx] = makeCanvas(32);
+  paintStoneBase32(auOreCtx, 1822);
   for (const [ox, oy, w, h] of [
-    [3, 2, 3, 3],
-    [10, 3, 4, 3],
-    [5, 7, 4, 3],
-    [2, 11, 4, 2],
-    [10, 10, 3, 4],
+    [5, 4, 6, 5],
+    [19, 6, 8, 5],
+    [10, 14, 8, 6],
+    [4, 21, 7, 4],
+    [20, 20, 6, 7],
   ]) {
-    auOreCtx.fillStyle = '#4b5563';
-    auOreCtx.fillRect(ox - 1, oy, w + 1, h + 1);
+    auOreCtx.fillStyle = '#47505e';
+    auOreCtx.fillRect(ox - 1, oy - 1, w + 2, h + 2);
     auOreCtx.fillStyle = '#b45309';
     auOreCtx.fillRect(ox, oy, w, h);
     auOreCtx.fillStyle = '#facc15';
-    auOreCtx.fillRect(ox, oy, Math.max(1, w - 1), Math.max(1, h - 1));
+    auOreCtx.fillRect(ox, oy, Math.max(2, w - 2), Math.max(2, h - 2));
     auOreCtx.fillStyle = '#fef9c3';
-    auOreCtx.fillRect(ox, oy, 1, 1);
+    auOreCtx.fillRect(ox, oy, 2, 2);
   }
   const goldOre = reg(auOreC);
 
-  // 14d. Diamond Ore (sparkling aqua crystals in stone)
-  const [diaOreC, diaOreCtx] = makeCanvas(16);
-  paintStoneBase(diaOreCtx, 1833);
+  // 14d. Diamond Ore (32x32)
+  const [diaOreC, diaOreCtx] = makeCanvas(32);
+  paintStoneBase32(diaOreCtx, 1833);
   for (const [ox, oy, w, h] of [
-    [2, 2, 3, 3],
-    [10, 3, 4, 2],
-    [6, 6, 4, 4],
-    [2, 10, 3, 3],
-    [10, 11, 3, 3],
+    [4, 4, 6, 6],
+    [20, 6, 7, 5],
+    [12, 12, 8, 8],
+    [4, 20, 6, 6],
+    [20, 21, 6, 6],
   ]) {
-    diaOreCtx.fillStyle = '#475569';
-    diaOreCtx.fillRect(ox - 1, oy - 1, w + 1, h + 1);
+    diaOreCtx.fillStyle = '#3f4756';
+    diaOreCtx.fillRect(ox - 1, oy - 1, w + 2, h + 2);
     diaOreCtx.fillStyle = '#0891b2';
     diaOreCtx.fillRect(ox, oy, w, h);
     diaOreCtx.fillStyle = '#22d3ee';
-    diaOreCtx.fillRect(ox, oy, Math.max(1, w - 1), Math.max(1, h - 1));
+    diaOreCtx.fillRect(ox, oy, Math.max(2, w - 2), Math.max(2, h - 2));
     diaOreCtx.fillStyle = '#cffafe';
-    diaOreCtx.fillRect(ox, oy, 2, 1);
+    diaOreCtx.fillRect(ox, oy, 3, 2);
     diaOreCtx.fillStyle = '#ffffff';
-    diaOreCtx.fillRect(ox, oy, 1, 1);
+    diaOreCtx.fillRect(ox, oy, 2, 1);
   }
   const diamondOre = reg(diaOreC);
 
-  // 14e. Emerald Ore (beveled vibrant green gems in stone)
-  const [emOreC, emOreCtx] = makeCanvas(16);
-  paintStoneBase(emOreCtx, 1844);
+  // 14e. Emerald Ore (32x32)
+  const [emOreC, emOreCtx] = makeCanvas(32);
+  paintStoneBase32(emOreCtx, 1844);
   for (const [ox, oy, w, h] of [
-    [3, 2, 3, 4],
-    [10, 3, 3, 3],
-    [6, 7, 4, 4],
-    [2, 11, 3, 3],
-    [11, 10, 3, 4],
+    [6, 4, 6, 7],
+    [19, 6, 6, 6],
+    [12, 14, 7, 7],
+    [4, 21, 6, 6],
+    [21, 19, 6, 7],
   ]) {
-    emOreCtx.fillStyle = '#475569';
-    emOreCtx.fillRect(ox - 1, oy - 1, w + 1, h + 1);
+    emOreCtx.fillStyle = '#3f4756';
+    emOreCtx.fillRect(ox - 1, oy - 1, w + 2, h + 2);
     emOreCtx.fillStyle = '#047857';
     emOreCtx.fillRect(ox, oy, w, h);
     emOreCtx.fillStyle = '#10b981';
-    emOreCtx.fillRect(ox, oy, Math.max(1, w - 1), Math.max(1, h - 1));
+    emOreCtx.fillRect(ox, oy, Math.max(2, w - 2), Math.max(2, h - 2));
     emOreCtx.fillStyle = '#a7f3d0';
-    emOreCtx.fillRect(ox, oy, 1, 2);
+    emOreCtx.fillRect(ox, oy, 2, 3);
     emOreCtx.fillStyle = '#ffffff';
-    emOreCtx.fillRect(ox, oy, 1, 1);
+    emOreCtx.fillRect(ox, oy, 2, 1);
   }
   const emeraldOre = reg(emOreC);
 
-  // 14f. Biome Architectural Blocks (Glacier, Desert Sunstone, End Purpur, Nether Caldera)
-  // Snow Block
-  const [snowC, snowCtx] = makeCanvas(16);
+  // 14f. Biome Architectural Blocks (32x32 Glacier, Sunstone, End Purpur, Nether Caldera)
+  const [snowC, snowCtx] = makeCanvas(32);
   const randSn = seededRand(1901);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randSn();
       snowCtx.fillStyle = r < 0.2 ? '#dbeafe' : r < 0.55 ? '#eff6ff' : r < 0.86 ? '#f8fafc' : '#ffffff';
       snowCtx.fillRect(x, y, 1, 1);
     }
   }
   snowCtx.fillStyle = '#bfdbfe';
-  snowCtx.fillRect(0, 15, 16, 1);
+  snowCtx.fillRect(0, 30, 32, 2);
   const snowBlock = reg(snowC);
 
-  // Packed Ice
-  const [pIceC, pIceCtx] = makeCanvas(16);
+  const [pIceC, pIceCtx] = makeCanvas(32);
   const randPI = seededRand(1902);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randPI();
       pIceCtx.fillStyle = r < 0.22 ? '#60a5fa' : r < 0.58 ? '#7dd3fc' : r < 0.85 ? '#93c5fd' : '#bae6fd';
       pIceCtx.fillRect(x, y, 1, 1);
     }
   }
   pIceCtx.fillStyle = '#e0f2fe';
-  pIceCtx.fillRect(2, 2, 4, 1);
-  pIceCtx.fillRect(3, 3, 3, 1);
-  pIceCtx.fillRect(9, 10, 4, 1);
-  pIceCtx.fillRect(10, 11, 3, 1);
+  pIceCtx.fillRect(4, 4, 8, 2);
+  pIceCtx.fillRect(6, 6, 6, 2);
+  pIceCtx.fillRect(18, 20, 8, 2);
+  pIceCtx.fillRect(20, 22, 6, 2);
   const packedIce = reg(pIceC);
 
-  // Ice Bricks (frosted glacial masonry)
-  const [ibC, ibCtx] = makeCanvas(16);
+  const [ibC, ibCtx] = makeCanvas(32);
   const randIB = seededRand(1903);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randIB();
-      ibCtx.fillStyle = r < 0.25 ? '#94d2f8' : r < 0.7 ? '#bae6fd' : '#e0f2fe';
+      ibCtx.fillStyle = r < 0.25 ? '#93c5fd' : r < 0.7 ? '#bae6fd' : '#e0f2fe';
       ibCtx.fillRect(x, y, 1, 1);
     }
   }
-  ibCtx.fillStyle = '#3b82f6';
-  ibCtx.fillRect(0, 7, 16, 1);
-  ibCtx.fillRect(0, 15, 16, 1);
-  ibCtx.fillRect(7, 0, 1, 8);
-  ibCtx.fillRect(15, 8, 1, 8);
+  ibCtx.fillStyle = '#2563eb';
+  ibCtx.fillRect(0, 14, 32, 2);
+  ibCtx.fillRect(0, 30, 32, 2);
+  ibCtx.fillRect(14, 0, 2, 16);
+  ibCtx.fillRect(30, 16, 2, 16);
   ibCtx.fillStyle = '#ffffff';
-  ibCtx.fillRect(0, 0, 7, 1);
-  ibCtx.fillRect(8, 0, 8, 1);
-  ibCtx.fillRect(0, 8, 15, 1);
+  ibCtx.fillRect(0, 0, 14, 2);
+  ibCtx.fillRect(16, 0, 16, 2);
+  ibCtx.fillRect(0, 16, 30, 2);
   const iceBricks = reg(ibC);
 
-  // Sandstone (stratified warm desert sandstone with frieze band)
-  const [sandC, sandCtx] = makeCanvas(16);
+  const [sandC, sandCtx] = makeCanvas(32);
   const randSd = seededRand(1904);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randSd();
-      const band = y <= 2 ? 0.15 : y === 3 ? -0.2 : 0;
+      const band = y <= 5 ? 0.16 : y === 6 || y === 7 ? -0.22 : 0;
       const v = r + band;
       sandCtx.fillStyle = v < 0.24 ? '#c79c59' : v < 0.62 ? '#deb978' : v < 0.88 ? '#ebd098' : '#f7e4b6';
       sandCtx.fillRect(x, y, 1, 1);
     }
   }
-  sandCtx.fillStyle = '#b48342';
-  sandCtx.fillRect(0, 3, 16, 1);
-  sandCtx.fillRect(0, 11, 16, 1);
+  sandCtx.fillStyle = '#a87636';
+  sandCtx.fillRect(0, 6, 32, 2);
+  sandCtx.fillRect(0, 22, 32, 2);
   sandCtx.fillStyle = '#f9ebc9';
-  sandCtx.fillRect(0, 0, 16, 1);
+  sandCtx.fillRect(0, 0, 32, 2);
   const sandstone = reg(sandC);
 
-  // Red Sandstone / Carved Terracotta Bricks
-  const [rsC, rsCtx] = makeCanvas(16);
+  const [rsC, rsCtx] = makeCanvas(32);
   const randRS = seededRand(1905);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randRS();
       rsCtx.fillStyle = r < 0.25 ? '#9a3412' : r < 0.68 ? '#c2410c' : '#ea580c';
       rsCtx.fillRect(x, y, 1, 1);
     }
   }
   rsCtx.fillStyle = '#7c2d12';
-  rsCtx.fillRect(0, 7, 16, 1);
-  rsCtx.fillRect(0, 15, 16, 1);
-  rsCtx.fillRect(7, 0, 1, 8);
-  rsCtx.fillRect(15, 8, 1, 8);
+  rsCtx.fillRect(0, 14, 32, 2);
+  rsCtx.fillRect(0, 30, 32, 2);
+  rsCtx.fillRect(14, 0, 2, 16);
+  rsCtx.fillRect(30, 16, 2, 16);
   rsCtx.fillStyle = '#fdba74';
-  rsCtx.fillRect(0, 0, 7, 1);
-  rsCtx.fillRect(8, 0, 8, 1);
-  rsCtx.fillRect(0, 8, 15, 1);
+  rsCtx.fillRect(0, 0, 14, 2);
+  rsCtx.fillRect(16, 0, 16, 2);
+  rsCtx.fillRect(0, 16, 30, 2);
   const redSandstone = reg(rsC);
 
-  // Gold Block (gilded beveled temple plate)
-  const [auBlkC, auBlkCtx] = makeCanvas(16);
-  auBlkCtx.fillStyle = '#facc15';
-  auBlkCtx.fillRect(0, 0, 16, 16);
+  const [auBlkC, auBlkCtx] = makeCanvas(32);
+  auBlkCtx.fillStyle = '#eab308';
+  auBlkCtx.fillRect(0, 0, 32, 32);
   auBlkCtx.fillStyle = '#fef08a';
-  auBlkCtx.fillRect(0, 0, 15, 1);
-  auBlkCtx.fillRect(0, 0, 1, 15);
-  auBlkCtx.fillRect(3, 3, 10, 10);
+  auBlkCtx.fillRect(0, 0, 30, 2);
+  auBlkCtx.fillRect(0, 0, 2, 30);
+  auBlkCtx.fillRect(6, 6, 20, 20);
   auBlkCtx.fillStyle = '#fde047';
-  auBlkCtx.fillRect(4, 4, 8, 8);
+  auBlkCtx.fillRect(8, 8, 16, 16);
   auBlkCtx.fillStyle = '#ffffff';
-  auBlkCtx.fillRect(4, 4, 2, 2);
-  auBlkCtx.fillStyle = '#ca8a04';
-  auBlkCtx.fillRect(0, 15, 16, 1);
-  auBlkCtx.fillRect(15, 0, 1, 16);
-  auBlkCtx.strokeStyle = '#a16207';
-  auBlkCtx.lineWidth = 1;
-  auBlkCtx.strokeRect(0.5, 0.5, 15, 15);
+  auBlkCtx.fillRect(8, 8, 4, 4);
+  auBlkCtx.fillStyle = '#a16207';
+  auBlkCtx.fillRect(0, 30, 32, 2);
+  auBlkCtx.fillRect(30, 0, 2, 32);
+  auBlkCtx.strokeStyle = '#854d0e';
+  auBlkCtx.lineWidth = 2;
+  auBlkCtx.strokeRect(1, 1, 30, 30);
   const goldBlock = reg(auBlkC);
 
-  // Purpur Block (iconic End-City purple quartered masonry)
-  const [purC, purCtx] = makeCanvas(16);
+  const [purC, purCtx] = makeCanvas(32);
   const randPr = seededRand(1906);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randPr();
       purCtx.fillStyle = r < 0.25 ? '#7e3f8f' : r < 0.7 ? '#a864b8' : '#c084cf';
       purCtx.fillRect(x, y, 1, 1);
     }
   }
   purCtx.fillStyle = '#582468';
-  purCtx.fillRect(0, 7, 16, 1);
-  purCtx.fillRect(0, 15, 16, 1);
-  purCtx.fillRect(7, 0, 1, 16);
-  purCtx.fillRect(15, 0, 1, 16);
+  purCtx.fillRect(0, 14, 32, 2);
+  purCtx.fillRect(0, 30, 32, 2);
+  purCtx.fillRect(14, 0, 2, 32);
+  purCtx.fillRect(30, 0, 2, 32);
   purCtx.fillStyle = '#e4b7f0';
-  purCtx.fillRect(0, 0, 7, 1);
-  purCtx.fillRect(8, 0, 7, 1);
-  purCtx.fillRect(0, 8, 7, 1);
-  purCtx.fillRect(8, 8, 7, 1);
+  purCtx.fillRect(0, 0, 14, 2);
+  purCtx.fillRect(16, 0, 14, 2);
+  purCtx.fillRect(0, 16, 14, 2);
+  purCtx.fillRect(16, 16, 14, 2);
   const purpurBlock = reg(purC);
 
-  // Nether Bricks (dark crimson-charcoal fortress brickwork)
-  const [nbC, nbCtx] = makeCanvas(16);
+  const [nbC, nbCtx] = makeCanvas(32);
   const randNB = seededRand(1907);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randNB();
-      nbCtx.fillStyle = r < 0.3 ? '#281319' : r < 0.72 ? '#3d1c24' : '#4f242e';
+      nbCtx.fillStyle = r < 0.3 ? '#281319' : r < 0.72 ? '#3d1c24' : '#532530';
       nbCtx.fillRect(x, y, 1, 1);
     }
   }
-  nbCtx.fillStyle = '#180a0e';
-  nbCtx.fillRect(0, 3, 16, 1);
-  nbCtx.fillRect(0, 7, 16, 1);
-  nbCtx.fillRect(0, 11, 16, 1);
-  nbCtx.fillRect(0, 15, 16, 1);
-  nbCtx.fillRect(7, 0, 1, 4);
-  nbCtx.fillRect(3, 4, 1, 4);
-  nbCtx.fillRect(11, 8, 1, 4);
-  nbCtx.fillRect(5, 12, 1, 4);
+  nbCtx.fillStyle = '#15080c';
+  for (const ry of [6, 14, 22, 30]) {
+    nbCtx.fillRect(0, ry, 32, 2);
+  }
+  nbCtx.fillRect(14, 0, 2, 8);
+  nbCtx.fillRect(6, 8, 2, 8);
+  nbCtx.fillRect(22, 16, 2, 8);
+  nbCtx.fillRect(10, 24, 2, 8);
   const netherBricks = reg(nbC);
 
-  // Magma Block (charred basalt + glowing molten orange veins)
-  const [magC, magCtx] = makeCanvas(16);
-  const [magEmC, magEmCtx] = makeCanvas(16);
+  const [magC, magCtx] = makeCanvas(32);
+  const [magEmC, magEmCtx] = makeCanvas(32);
   magEmCtx.fillStyle = '#000000';
-  magEmCtx.fillRect(0, 0, 16, 16);
+  magEmCtx.fillRect(0, 0, 32, 32);
   const randMg = seededRand(1908);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randMg();
       magCtx.fillStyle = r < 0.4 ? '#1f1112' : r < 0.78 ? '#3b1817' : '#572219';
       magCtx.fillRect(x, y, 1, 1);
     }
   }
   for (const [vx, vy, vw, vh] of [
-    [2, 2, 3, 1],
-    [4, 3, 2, 2],
-    [10, 1, 2, 3],
-    [6, 6, 4, 2],
-    [9, 8, 3, 1],
-    [2, 10, 3, 2],
-    [11, 12, 3, 2],
-    [5, 13, 2, 2],
+    [4, 4, 6, 2],
+    [8, 6, 4, 4],
+    [20, 2, 4, 6],
+    [12, 12, 8, 4],
+    [18, 16, 6, 2],
+    [4, 20, 6, 4],
+    [22, 24, 6, 4],
+    [10, 26, 4, 4],
   ]) {
     magCtx.fillStyle = '#f97316';
     magCtx.fillRect(vx, vy, vw, vh);
     magCtx.fillStyle = '#fde047';
-    magCtx.fillRect(vx, vy, Math.max(1, vw - 1), 1);
+    magCtx.fillRect(vx, vy, Math.max(2, vw - 2), 2);
     magEmCtx.fillStyle = '#ea580c';
     magEmCtx.fillRect(vx, vy, vw, vh);
     magEmCtx.fillStyle = '#facc15';
-    magEmCtx.fillRect(vx, vy, Math.max(1, vw - 1), 1);
+    magEmCtx.fillRect(vx, vy, Math.max(2, vw - 2), 2);
   }
   const magmaBlock = reg(magC);
   const magmaEmissive = reg(magEmC);
 
-  // 14g. Hypixel Forge Hearth Block (dark riveted blast furnace stone + molten ember grates)
-  const [fgC, fgCtx] = makeCanvas(16);
-  const [fgEmC, fgEmCtx] = makeCanvas(16);
+  // 14g. Hypixel Forge Hearth Block (32x32 riveted steel frame + bright molten grates)
+  const [fgC, fgCtx] = makeCanvas(32);
+  const [fgEmC, fgEmCtx] = makeCanvas(32);
   fgEmCtx.fillStyle = '#000000';
-  fgEmCtx.fillRect(0, 0, 16, 16);
+  fgEmCtx.fillRect(0, 0, 32, 32);
   const randFG = seededRand(1855);
-  for (let y = 0; y < 16; y++) {
-    for (let x = 0; x < 16; x++) {
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
       const r = randFG();
       fgCtx.fillStyle = r < 0.35 ? '#1f2937' : r < 0.72 ? '#334155' : '#475569';
       fgCtx.fillRect(x, y, 1, 1);
     }
   }
-  // Iron bezel & corner rivets
-  fgCtx.strokeStyle = '#64748b';
-  fgCtx.lineWidth = 1;
-  fgCtx.strokeRect(0.5, 0.5, 15, 15);
-  fgCtx.fillStyle = '#94a3b8';
+  fgCtx.strokeStyle = '#94a3b8';
+  fgCtx.lineWidth = 2;
+  fgCtx.strokeRect(1, 1, 30, 30);
+  fgCtx.fillStyle = '#cbd5e1';
   for (const [rx, ry] of [
-    [1, 1],
-    [14, 1],
-    [1, 14],
-    [14, 14],
+    [3, 3],
+    [27, 3],
+    [3, 27],
+    [27, 27],
   ]) {
-    fgCtx.fillRect(rx, ry, 1, 1);
+    fgCtx.fillRect(rx, ry, 2, 2);
   }
-  // Molten grate hearth core + emissive map
-  fgCtx.fillStyle = '#111827';
-  fgCtx.fillRect(3, 3, 10, 10);
-  for (const gy of [4, 7, 10]) {
+  fgCtx.fillStyle = '#0f172a';
+  fgCtx.fillRect(6, 6, 20, 20);
+  for (const gy of [8, 14, 20]) {
     fgCtx.fillStyle = '#ea580c';
-    fgCtx.fillRect(4, gy, 8, 2);
+    fgCtx.fillRect(8, gy, 16, 4);
     fgCtx.fillStyle = '#facc15';
-    fgCtx.fillRect(5, gy, 6, 1);
+    fgCtx.fillRect(10, gy + 1, 12, 2);
     fgCtx.fillStyle = '#fef9c3';
-    fgCtx.fillRect(7, gy, 2, 1);
+    fgCtx.fillRect(14, gy + 1, 4, 2);
 
     fgEmCtx.fillStyle = '#ea580c';
-    fgEmCtx.fillRect(4, gy, 8, 2);
+    fgEmCtx.fillRect(8, gy, 16, 4);
     fgEmCtx.fillStyle = '#fde047';
-    fgEmCtx.fillRect(5, gy, 6, 1);
+    fgEmCtx.fillRect(10, gy + 1, 12, 2);
   }
   const forgeBlock = reg(fgC);
   const forgeEmissive = reg(fgEmC);
@@ -1353,6 +1464,7 @@ export function createMinecraftTextures(): MinecraftTextures {
     lantern,
     wood,
     wool,
+    bedBlanket,
     clay,
     endstone,
     obsidian,
@@ -1378,6 +1490,12 @@ export function createMinecraftTextures(): MinecraftTextures {
     magmaEmissive,
     tntSide,
     tntTop,
+    stoneBump,
+    stoneBricksBump,
+    woodBump,
+    fabricBump,
+    metalBump,
+    crystalBump,
     villagerSkin,
     villagerFace,
     villagerShopRobe,

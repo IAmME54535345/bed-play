@@ -664,10 +664,7 @@ export function purchaseShopItem(
       return { ok: true };
     }
 
-    let qty = item.quantity ?? 1;
-    if (actor.kit.passive === 'bulk_builder' && item.category === 'blocks') {
-      qty = Math.ceil(qty * 1.25);
-    }
+    const qty = item.quantity ?? 1;
     const existing = actor.hotbar.find((s) => s && s.kind === item.slotKind);
     const hasEmptyOrOre = actor.hotbar.some((s) => s === null || isOreSlotKind(s.kind));
     if (!existing && !hasEmptyOrOre) {

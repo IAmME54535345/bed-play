@@ -34,6 +34,9 @@ const THEME_SEMITONE_SHIFT: Record<MapThemeId, number> = {
   sunstone: -2,
   void_citadel: -4,
   obsidian_caldera: -5,
+  sakura_dojo: 3,
+  emerald_jungle: 1,
+  cyber_grid: -3,
 };
 
 export function getThemeSemitoneShift(theme: MapThemeId): number {
@@ -855,34 +858,9 @@ export class SoundEngine {
   }
 
   playVillagerTalk(): void {
-    // Classic nasal Minecraft villager "Hrmmm"
-    const ctx = this.ensureContext();
-    const dest = this.getDest();
-    if (!ctx || !dest) return;
-    const now = ctx.currentTime;
-    const pitchJitter = 1 + (Math.random() * 2 - 1) * 0.08;
-
-    const osc = ctx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(148 * pitchJitter, now);
-    osc.frequency.linearRampToValueAtTime(168 * pitchJitter, now + 0.08);
-    osc.frequency.linearRampToValueAtTime(132 * pitchJitter, now + 0.24);
-
-    const formant = ctx.createBiquadFilter();
-    formant.type = 'bandpass';
-    formant.frequency.setValueAtTime(520, now);
-    formant.Q.value = 3.2;
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.14, now + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
-
-    osc.connect(formant);
-    formant.connect(gain);
-    gain.connect(dest);
-    osc.start(now);
-    osc.stop(now + 0.28);
+    // Classic Minecraft Villager "Hrmmm" greeting when opening Shop or Upgrades in-match
+    this.playTone(175, 148, 0.14, 'triangle', 0.11, 0.02);
+    this.playTone(228, 194, 0.12, 'sine', 0.09, 0.02, 0.075);
   }
 
   playPurchase(): void {

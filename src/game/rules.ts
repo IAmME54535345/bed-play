@@ -236,7 +236,7 @@ export function createActorFromKit(
   mapCenterX = 22.5,
   mapCenterZ = 22.5,
 ): Actor {
-  const maxHp = kit.passive === 'ember_ward' ? 110 : 100;
+  const maxHp = 100;
   // Face toward center of map where yaw=0 looks along -Z
   const dx = mapCenterX - (spawnTile.x + 0.5);
   const dz = mapCenterZ - (spawnTile.z + 0.5);
@@ -274,15 +274,15 @@ export function createActorFromKit(
     walkPhase: 0,
     scaleX: 1,
     scaleY: 1,
-    armorTier: kit.starter === 'chain_pack' ? 'chain' : 'leather',
-    swordTier: kit.starter === 'iron_blade' ? 'stone' : 'wood',
-    pickTier: kit.starter === 'builder_pack' ? 'stone' : 'none',
+    armorTier: 'leather',
+    swordTier: 'wood',
+    pickTier: 'none',
     axeTier: 'none',
     hasShears: false,
     bowPower: 0,
     kit,
     kitCooldown: 0,
-    kitMaxCooldown: getKitCooldown(kit.active),
+    kitMaxCooldown: 0,
     rageStacks: 0,
     speedBoostTimer: 0,
     jumpBoostTimer: 0,
@@ -297,11 +297,15 @@ export function createActorFromKit(
     hotbar: [
       {
         kind: 'sword',
-        label: kit.starter === 'iron_blade' ? 'Stone Sword' : 'Wood Sword',
+        label: 'Wood Sword',
         count: 1,
-        tier: kit.starter === 'iron_blade' ? 'stone' : 'wood',
+        tier: 'wood',
       },
-      null,
+      {
+        kind: 'block_wool',
+        label: 'Wool',
+        count: 8,
+      },
       null,
       null,
       null,
@@ -313,75 +317,17 @@ export function createActorFromKit(
     selectedSlot: 0,
   };
 
-  if (kit.starter === 'builder_pack') {
-    actor.hotbar[1] = {
-      kind: 'pickaxe',
-      label: 'Stone Pickaxe',
-      count: 1,
-      tier: 'stone',
-    };
-    actor.hotbar[2] = {
-      kind: 'block_wool',
-      label: 'Wool',
-      count: kit.passive === 'bulk_builder' ? 32 : 24,
-    };
-  } else if (kit.starter === 'archer_pack') {
-    actor.hotbar[1] = {
-      kind: 'void_bow',
-      label: 'Bow',
-      count: 1,
-    };
-    actor.hotbar[2] = {
-      kind: 'block_wool',
-      label: 'Wool',
-      count: kit.passive === 'bulk_builder' ? 20 : 16,
-    };
-    actor.hotbar[3] = {
-      kind: 'arrow',
-      label: 'Arrows',
-      count: 16,
-    };
-    actor.selectedSlot = 1;
-  } else if (kit.starter === 'pyro_pack') {
-    actor.hotbar[1] = { kind: 'block_wool', label: 'Wool', count: 12 };
-    actor.hotbar[2] = { kind: 'fireball', label: 'Fireball', count: 1 };
-  } else if (kit.starter === 'pearl_pack') {
-    actor.hotbar[1] = { kind: 'block_wool', label: 'Wool', count: 12 };
-    actor.hotbar[2] = { kind: 'ender_pearl', label: 'Ender Pearl', count: 1 };
-  } else {
-    actor.hotbar[1] = {
-      kind: 'block_wool',
-      label: 'Wool',
-      count: kit.passive === 'bulk_builder' ? 16 : 8,
-    };
-  }
-
   return actor;
 }
 
-export function getKitCooldown(active: KitConfig['active']): number {
-  switch (active) {
-    case 'leap_slam':
-      return 9;
-    case 'instant_bridge':
-      return 10;
-    case 'arrow_volley':
-      return 8;
-    case 'fireball_volley':
-      return 11;
-    case 'blink_step':
-      return 9;
-    case 'healing_totem':
-      return 14;
-    case 'shockwave_push':
-      return 8;
-  }
+export function getKitCooldown(_active: KitConfig['active']): number {
+  return 0;
 }
 
 export function computeBowDamage(attacker: Actor): number {
   let base = 26;
   if (attacker.bowPower > 0) base = Math.round(base * (1 + attacker.bowPower * 0.3));
-  return attacker.kit.passive === 'eagle_eye' ? Math.round(base * 1.3) : base;
+  return base;
 }
 
 export function computeMeleeDamage(
@@ -396,11 +342,6 @@ export function computeMeleeDamage(
 
   // Sharpness I team upgrade
   if (attackerTeam.upgrades.sharpness >= 1) raw *= 1.22;
-
-  // Rage blade passive
-  if (attacker.kit.passive === 'rage_blade' && attacker.rageStacks > 0) {
-    raw *= 1 + attacker.rageStacks * 0.06;
-  }
 
   // Defender armor, protection & sword-blocking
   const armorRed = ARMOR_REDUCTION[defender.armorTier];
@@ -682,7 +623,7 @@ export function handleActorDeath(
     victim.respawnTimer = 5.0; // Authentic Hypixel 5s respawn countdown
     // Hypixel death rules: Lose blocks, bought swords, bows & consumables; keep permanent armor,
     // permanent shears, and 1-tier downgraded tools.
-    const starterSword: SwordTier = victim.kit.starter === 'iron_blade' ? 'stone' : 'wood';
+    const starterSword: SwordTier = 'wood';
     victim.swordTier = starterSword;
     victim.bowPower = 0;
     victim.pickTier = downgradeToolTier(victim.pickTier);
@@ -692,7 +633,7 @@ export function handleActorDeath(
     let slotIdx = 0;
     rebuiltHotbar[slotIdx++] = {
       kind: 'sword',
-      label: starterSword === 'stone' ? 'Stone Sword' : 'Wood Sword',
+      label: 'Wood Sword',
       count: 1,
       tier: starterSword,
     };
@@ -729,16 +670,6 @@ export function handleActorDeath(
     killer.wallet.gold += victim.wallet.gold;
     killer.wallet.diamond += victim.wallet.diamond;
     killer.wallet.emerald += victim.wallet.emerald;
-
-    if (killer.kit.passive === 'rage_blade') {
-      killer.rageStacks = Math.min(5, killer.rageStacks + 1);
-    }
-    if (killer.kit.passive === 'shadow_step') {
-      killer.speedBoostTimer = Math.max(killer.speedBoostTimer, 4.0);
-    }
-    if (killer.kit.passive === 'vampiric_strikes') {
-      killer.hp = Math.min(killer.maxHp, killer.hp + 20);
-    }
     syncOreHotbarSlots(killer);
   }
   victim.wallet = { iron: 0, gold: 0, diamond: 0, emerald: 0 };

@@ -19,14 +19,14 @@ export const VOXEL_POOL_CAPACITIES: Record<BlockKind, number> = {
   stone: 4800,
   stone_bricks: 4400,
   bedrock: 1400,
-  oak_log: 1400,
-  quartz: 1800,
+  oak_log: 2200,
+  quartz: 3600,
   lantern: 640,
   wood: 3200,
   wool: 4800,
-  clay: 1600,
+  clay: 2800,
   endstone: 2800,
-  glass: 1400,
+  glass: 2200,
   obsidian: 4800,
   ladder: 640,
   diamond_block: 160,
@@ -92,6 +92,9 @@ export const MAP_THEME_ORDER: MapThemeId[] = [
   'sunstone',
   'void_citadel',
   'obsidian_caldera',
+  'sakura_dojo',
+  'emerald_jungle',
+  'cyber_grid',
 ];
 
 export const MAP_THEMES: Record<MapThemeId, MapThemeSpec> = {
@@ -215,11 +218,113 @@ export const MAP_THEMES: Record<MapThemeId, MapThemeSpec> = {
     midCrystalHex: 0xf97316,
     diamondCrystalHex: 0xf43f5e,
   },
+  sakura_dojo: {
+    id: 'sakura_dojo',
+    name: 'Cherry Pagoda',
+    tagline: 'Blossom Courtyards · Lantern Torii Shrines',
+    accentHex: '#f472b6',
+    skyTop: 0x4a1942,
+    skyMid: 0xdb2777,
+    skyBottom: 0xfbcfe8,
+    fogColor: 0xe879f9,
+    fogDensity: 0.0049,
+    hemiSky: 0xfce7f3,
+    hemiGround: 0x4c1d3d,
+    hemiIntensity: 1.32,
+    dirColor: 0xfff1f2,
+    dirIntensity: 2.35,
+    rimColor: 0xf9a8d4,
+    rimIntensity: 0.72,
+    cloudColor: 0xfdf2f8,
+    cloudOpacity: 0.85,
+    rockDark: 0x3f273d,
+    rockMid: 0x6b3e62,
+    midCrystalHex: 0xf472b6,
+    diamondCrystalHex: 0xfbbf24,
+  },
+  emerald_jungle: {
+    id: 'emerald_jungle',
+    name: 'Jade Temple',
+    tagline: 'Mossy Stone Ruins · Emerald Step Pyramid',
+    accentHex: '#4ade80',
+    skyTop: 0x064e3b,
+    skyMid: 0x10b981,
+    skyBottom: 0xa7f3d0,
+    fogColor: 0x34d399,
+    fogDensity: 0.0054,
+    hemiSky: 0xd1fae5,
+    hemiGround: 0x14532d,
+    hemiIntensity: 1.3,
+    dirColor: 0xfefce8,
+    dirIntensity: 2.38,
+    rimColor: 0x6ee7b7,
+    rimIntensity: 0.68,
+    cloudColor: 0xecfdf5,
+    cloudOpacity: 0.82,
+    rockDark: 0x1e3a2f,
+    rockMid: 0x2f5e46,
+    midCrystalHex: 0x10b981,
+    diamondCrystalHex: 0x22d3ee,
+  },
+  cyber_grid: {
+    id: 'cyber_grid',
+    name: 'Neon Prism Vault',
+    tagline: 'Quartz Horizon · Cyber Glass Citadels',
+    accentHex: '#22d3ee',
+    skyTop: 0x061028,
+    skyMid: 0x0284c7,
+    skyBottom: 0x67e8f9,
+    fogColor: 0x0369a1,
+    fogDensity: 0.0052,
+    hemiSky: 0xcffafe,
+    hemiGround: 0x0f172a,
+    hemiIntensity: 1.42,
+    dirColor: 0xe0f2fe,
+    dirIntensity: 2.35,
+    rimColor: 0x38bdf8,
+    rimIntensity: 0.92,
+    cloudColor: 0x38bdf8,
+    cloudOpacity: 0.45,
+    rockDark: 0x0f172a,
+    rockMid: 0x1e293b,
+    midCrystalHex: 0x22d3ee,
+    diamondCrystalHex: 0xa855f7,
+  },
 };
 
 export function getNextMapTheme(current: MapThemeId): MapThemeId {
   const idx = MAP_THEME_ORDER.indexOf(current);
   return MAP_THEME_ORDER[(idx + 1) % MAP_THEME_ORDER.length];
+}
+
+export function pickRandomMapTheme(
+  rng: () => number = Math.random,
+  exclude?: MapThemeId,
+): MapThemeId {
+  const pool =
+    exclude && MAP_THEME_ORDER.length > 1
+      ? MAP_THEME_ORDER.filter((id) => id !== exclude)
+      : MAP_THEME_ORDER;
+  const idx = Math.floor(rng() * pool.length) % pool.length;
+  return pool[Math.max(0, idx)];
+}
+
+export function resolveMapTheme(
+  choice: MapThemeId | 'random',
+  rng: () => number = Math.random,
+  exclude?: MapThemeId,
+): MapThemeId {
+  if (choice !== 'random' && choice in MAP_THEMES) {
+    return choice;
+  }
+  return pickRandomMapTheme(rng, exclude);
+}
+
+export function getNextMapChoice(current: MapThemeId | 'random'): MapThemeId | 'random' {
+  if (current === 'random') return MAP_THEME_ORDER[0];
+  const idx = MAP_THEME_ORDER.indexOf(current);
+  if (idx === -1 || idx === MAP_THEME_ORDER.length - 1) return 'random';
+  return MAP_THEME_ORDER[idx + 1];
 }
 
 export const GAME_MODES: Record<GameMode, GameModeSpec> = {
@@ -715,6 +820,90 @@ const BIOME_PALETTES: Record<MapThemeId, BiomePalette> = {
     flagPole: 'nether_bricks',
     bedPlinth: 'obsidian',
   },
+  sakura_dojo: {
+    subHull: 'stone',
+    midRim: 'quartz',
+    midSurface: 'clay',
+    midAccent: 'gold_block',
+    midPillar: 'oak_log',
+    midCap: 'gold_block',
+    diaSub: 'stone',
+    diaSurface: 'quartz',
+    diaPillar: 'clay',
+    baseRim: 'clay',
+    baseCourtyard: 'quartz',
+    baseKeepFloorA: 'wood',
+    baseKeepFloorB: 'quartz',
+    basePath: 'clay',
+    basePathTrim: 'oak_log',
+    keepBase: 'quartz',
+    keepWall: 'wood',
+    keepPillar: 'oak_log',
+    keepRoofTrim: 'clay',
+    keepRoofFill: 'wood',
+    stallPillar: 'oak_log',
+    stallWall: 'clay',
+    stallCanopyCenter: 'gold_block',
+    parapet: 'clay',
+    flagPole: 'oak_log',
+    bedPlinth: 'quartz',
+  },
+  emerald_jungle: {
+    subHull: 'stone',
+    midRim: 'stone_bricks',
+    midSurface: 'grass',
+    midAccent: 'emerald_block',
+    midPillar: 'oak_log',
+    midCap: 'emerald_block',
+    diaSub: 'stone',
+    diaSurface: 'grass',
+    diaPillar: 'stone_bricks',
+    baseRim: 'stone_bricks',
+    baseCourtyard: 'grass',
+    baseKeepFloorA: 'stone_bricks',
+    baseKeepFloorB: 'wood',
+    basePath: 'wood',
+    basePathTrim: 'oak_log',
+    keepBase: 'stone_bricks',
+    keepWall: 'stone_bricks',
+    keepPillar: 'oak_log',
+    keepRoofTrim: 'oak_log',
+    keepRoofFill: 'stone_bricks',
+    stallPillar: 'oak_log',
+    stallWall: 'wood',
+    stallCanopyCenter: 'emerald_block',
+    parapet: 'stone_bricks',
+    flagPole: 'oak_log',
+    bedPlinth: 'stone_bricks',
+  },
+  cyber_grid: {
+    subHull: 'obsidian',
+    midRim: 'quartz',
+    midSurface: 'obsidian',
+    midAccent: 'diamond_block',
+    midPillar: 'glass',
+    midCap: 'diamond_block',
+    diaSub: 'obsidian',
+    diaSurface: 'quartz',
+    diaPillar: 'glass',
+    baseRim: 'quartz',
+    baseCourtyard: 'obsidian',
+    baseKeepFloorA: 'quartz',
+    baseKeepFloorB: 'obsidian',
+    basePath: 'glass',
+    basePathTrim: 'quartz',
+    keepBase: 'obsidian',
+    keepWall: 'quartz',
+    keepPillar: 'obsidian',
+    keepRoofTrim: 'quartz',
+    keepRoofFill: 'glass',
+    stallPillar: 'obsidian',
+    stallWall: 'quartz',
+    stallCanopyCenter: 'diamond_block',
+    parapet: 'quartz',
+    flagPole: 'obsidian',
+    bedPlinth: 'quartz',
+  },
 };
 
 export function buildArenaMap(
@@ -939,6 +1128,112 @@ export function buildArenaMap(
     setMapBlock(centerCoord, 10, centerCoord, 'purpur_block');
     setMapBlock(centerCoord, 12, centerCoord, 'emerald_block');
     setMapBlock(centerCoord, 13, centerCoord, 'lantern');
+  } else if (themeId === 'sakura_dojo') {
+    // Cherry Pagoda: Tiered Pagoda Pavilion + Golden Lantern Eaves
+    paintMapBox(
+      centerCoord - altarHalf,
+      5,
+      centerCoord - altarHalf,
+      altarHalf * 2 + 1,
+      1,
+      altarHalf * 2 + 1,
+      'quartz',
+    );
+    for (const [px, pz] of [
+      [centerCoord - pillarOffset, centerCoord - pillarOffset],
+      [centerCoord + pillarOffset, centerCoord - pillarOffset],
+      [centerCoord - pillarOffset, centerCoord + pillarOffset],
+      [centerCoord + pillarOffset, centerCoord + pillarOffset],
+    ]) {
+      paintMapBox(px, 6, pz, 1, 4, 1, 'oak_log');
+      setMapBlock(px, 10, pz, 'clay');
+      setMapBlock(px, 11, pz, 'lantern');
+    }
+    // Overhanging Pagoda Roof Tier above Mid (y=10..12)
+    for (let u = -pillarOffset + 1; u <= pillarOffset - 1; u++) {
+      setMapBlock(centerCoord + u, 10, centerCoord - pillarOffset, 'clay');
+      setMapBlock(centerCoord + u, 10, centerCoord + pillarOffset, 'clay');
+      setMapBlock(centerCoord - pillarOffset, 10, centerCoord + u, 'clay');
+      setMapBlock(centerCoord + pillarOffset, 10, centerCoord + u, 'clay');
+    }
+    paintMapBox(centerCoord - 1, 11, centerCoord - 1, 3, 1, 3, 'wood');
+    setMapBlock(centerCoord, 6, centerCoord, 'quartz');
+    paintMapBox(centerCoord, 7, centerCoord, 1, 2, 1, 'clay');
+    setMapBlock(centerCoord, 12, centerCoord, 'gold_block');
+    setMapBlock(centerCoord, 13, centerCoord, 'emerald_block');
+  } else if (themeId === 'emerald_jungle') {
+    // Jade Temple: Mossy Ruins & Stepped Jade Emerald Shrine
+    paintMapBox(
+      centerCoord - altarHalf,
+      5,
+      centerCoord - altarHalf,
+      altarHalf * 2 + 1,
+      1,
+      altarHalf * 2 + 1,
+      'stone_bricks',
+    );
+    for (const [px, pz] of [
+      [centerCoord - pillarOffset, centerCoord - pillarOffset],
+      [centerCoord + pillarOffset, centerCoord - pillarOffset],
+      [centerCoord - pillarOffset, centerCoord + pillarOffset],
+      [centerCoord + pillarOffset, centerCoord + pillarOffset],
+    ]) {
+      paintMapBox(px, 6, pz, 1, 3, 1, 'stone_bricks');
+      paintMapBox(px, 9, pz, 1, 2, 1, 'oak_log');
+      setMapBlock(px, 11, pz, 'emerald_block');
+    }
+    // Ancient Vine-Stone Arches & Jade Canopy
+    for (const [sx, sz] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ]) {
+      setMapBlock(centerCoord + sx, 6, centerCoord + sz, 'stone_bricks');
+      setMapBlock(centerCoord + sx, 7, centerCoord + sz, 'emerald_ore');
+    }
+    paintMapBox(centerCoord - 1, 10, centerCoord - 1, 3, 1, 3, 'stone_bricks');
+    setMapBlock(centerCoord, 11, centerCoord, 'emerald_block');
+    setMapBlock(centerCoord, 12, centerCoord, 'lantern');
+  } else if (themeId === 'cyber_grid') {
+    // Neon Prism Vault: Glass Cyber Columns & Suspended Diamond-Core Halo
+    paintMapBox(
+      centerCoord - altarHalf,
+      5,
+      centerCoord - altarHalf,
+      altarHalf * 2 + 1,
+      1,
+      altarHalf * 2 + 1,
+      'quartz',
+    );
+    for (let u = -pillarOffset; u <= pillarOffset; u++) {
+      if (Math.abs(u) >= 2 && Math.abs(u) !== emOffset) {
+        setMapBlock(centerCoord + u, 5, centerCoord, 'glass');
+        setMapBlock(centerCoord, 5, centerCoord + u, 'glass');
+      }
+    }
+    for (const [px, pz] of [
+      [centerCoord - pillarOffset, centerCoord - pillarOffset],
+      [centerCoord + pillarOffset, centerCoord - pillarOffset],
+      [centerCoord - pillarOffset, centerCoord + pillarOffset],
+      [centerCoord + pillarOffset, centerCoord + pillarOffset],
+    ]) {
+      setMapBlock(px, 6, pz, 'obsidian');
+      paintMapBox(px, 7, pz, 1, 3, 1, 'glass');
+      setMapBlock(px, 10, pz, 'diamond_block');
+      setMapBlock(px, 11, pz, 'lantern');
+    }
+    for (let u = -pillarOffset + 1; u <= pillarOffset - 1; u++) {
+      setMapBlock(centerCoord + u, 11, centerCoord - pillarOffset, 'quartz');
+      setMapBlock(centerCoord + u, 11, centerCoord + pillarOffset, 'quartz');
+      setMapBlock(centerCoord - pillarOffset, 11, centerCoord + u, 'quartz');
+      setMapBlock(centerCoord + pillarOffset, 11, centerCoord + u, 'quartz');
+    }
+    paintMapBox(centerCoord, 6, centerCoord, 1, 2, 1, 'obsidian');
+    paintMapBox(centerCoord, 8, centerCoord, 1, 2, 1, 'glass');
+    setMapBlock(centerCoord, 10, centerCoord, 'diamond_block');
+    setMapBlock(centerCoord, 11, centerCoord, 'emerald_block');
+    setMapBlock(centerCoord, 12, centerCoord, 'lantern');
   } else {
     // Obsidian Caldera: Volcanic magma channels, overhead obsidian battle arch & ruined bridge piers
     paintMapBox(
@@ -1092,6 +1387,43 @@ export function buildArenaMap(
         setMapBlock(ox, 6, oz, 'obsidian');
         setMapBlock(ox, 7, oz, 'purpur_block');
         setMapBlock(ox, 8, oz, 'purpur_block');
+        setMapBlock(ox, 9, oz, 'lantern');
+      }
+    } else if (themeId === 'sakura_dojo') {
+      // Blossom Torii Corner Posts with Golden Lantern Caps
+      for (const [ox, oz] of [
+        [d.x - diaHalf, d.z - diaHalf],
+        [d.x + diaHalf, d.z - diaHalf],
+        [d.x - diaHalf, d.z + diaHalf],
+        [d.x + diaHalf, d.z + diaHalf],
+      ]) {
+        setMapBlock(ox, 6, oz, 'oak_log');
+        setMapBlock(ox, 7, oz, 'clay');
+        setMapBlock(ox, 8, oz, 'lantern');
+      }
+    } else if (themeId === 'emerald_jungle') {
+      // Overgrown Stone-Brick Ruin Columns & Emerald Trim
+      for (const [ox, oz] of [
+        [d.x - diaHalf, d.z - diaHalf],
+        [d.x + diaHalf, d.z - diaHalf],
+        [d.x - diaHalf, d.z + diaHalf],
+        [d.x + diaHalf, d.z + diaHalf],
+      ]) {
+        setMapBlock(ox, 6, oz, 'stone_bricks');
+        setMapBlock(ox, 7, oz, 'oak_log');
+        setMapBlock(ox, 8, oz, 'emerald_block');
+      }
+    } else if (themeId === 'cyber_grid') {
+      // Neon Glass & Quartz Diamond Beacon Posts
+      for (const [ox, oz] of [
+        [d.x - diaHalf, d.z - diaHalf],
+        [d.x + diaHalf, d.z - diaHalf],
+        [d.x - diaHalf, d.z + diaHalf],
+        [d.x + diaHalf, d.z + diaHalf],
+      ]) {
+        setMapBlock(ox, 6, oz, 'obsidian');
+        setMapBlock(ox, 7, oz, 'glass');
+        setMapBlock(ox, 8, oz, 'diamond_block');
         setMapBlock(ox, 9, oz, 'lantern');
       }
     } else {
@@ -1362,6 +1694,31 @@ export function buildArenaMap(
       }
       setUV(2, 12, 2, 'purpur_block');
       setUV(2, 13, 2, 'glass');
+    } else if (themeId === 'sakura_dojo') {
+      // Cherry Pagoda: Curved Clay Eaves + Gold Finial
+      for (let u = 1; u <= keepMax - 1; u++) {
+        for (let v = 1; v <= keepMax - 1; v++) {
+          setUV(u, 11, v, u === v ? 'wool' : 'clay', u === v ? b.id : undefined);
+        }
+      }
+      setUV(2, 12, 2, 'gold_block');
+      setUV(2, 13, 2, 'lantern');
+    } else if (themeId === 'emerald_jungle') {
+      // Jade Temple: Stepped Moss-Stone Ruin Pyramid + Emerald Keystone
+      for (let i = 0; i <= keepMax; i += 2) {
+        setUV(i, 11, 0, 'stone_bricks');
+        setUV(0, 11, i, 'stone_bricks');
+      }
+      setUV(2, 11, 2, 'emerald_block');
+      setUV(2, 12, 2, 'lantern');
+    } else if (themeId === 'cyber_grid') {
+      // Neon Prism Vault: Glass Skylight Roof & Diamond Crown
+      for (let u = 1; u <= keepMax - 1; u++) {
+        for (let v = 1; v <= keepMax - 1; v++) {
+          setUV(u, 11, v, u === 2 && v === 2 ? 'diamond_block' : 'glass');
+        }
+      }
+      setUV(2, 12, 2, 'lantern');
     } else {
       // Obsidian Caldera: Jagged Nether Fortress Spikes & Glowing Magma Crest
       for (let i = 0; i <= keepMax; i += 2) {
@@ -1833,85 +2190,15 @@ export function buildLobbyMap(mapThemeId: MapThemeId = 'skyforge'): LobbyMapData
   setLobbyBlock(29, 6, 18, 'oak_log');
   setLobbyBlock(29, 7, 17, 'lantern');
 
-  // 9. Mode Master Pedestals inside the Great Hall Nave
-  const modePlacements: Array<{
-    mode: GameMode;
-    x: number;
-    z: number;
-    title: string;
-    subtitle: string;
-    accentHex: string;
-    team: TeamId;
-  }> = [
-    {
-      mode: '1v1',
-      x: 12,
-      z: 10,
-      title: '1V1 DUEL',
-      subtitle: 'Obsidian Caldera · 1v1',
-      accentHex: '#fb7185',
-      team: 'red',
-    },
-    {
-      mode: 'solo',
-      x: 12,
-      z: 14,
-      title: 'SOLO',
-      subtitle: '5 Teams · 1v1v1v1v1',
-      accentHex: '#34d399',
-      team: 'green',
-    },
-    {
-      mode: '2v2',
-      x: 12,
-      z: 18,
-      title: 'DUOS',
-      subtitle: '5 Teams · 2v2v2v2v2',
-      accentHex: '#38bdf8',
-      team: 'blue',
-    },
-    {
-      mode: '3v3',
-      x: 22,
-      z: 14,
-      title: 'TRIOS',
-      subtitle: '5 Teams · 3v3v3v3v3',
-      accentHex: '#fbbf24',
-      team: 'yellow',
-    },
-    {
-      mode: '4v4',
-      x: 22,
-      z: 10,
-      title: 'SQUADS',
-      subtitle: '5 Teams · 4v4v4v4v4',
-      accentHex: '#c084fc',
-      team: 'purple',
-    },
-  ];
-
+  // 9. Bed Brawl Courtyard Stations (No Villager NPCs — Portal, Crates, Codes & Leaderboard)
   const stations: LobbyStationSpec[] = [];
-  for (const mp of modePlacements) {
-    setLobbyBlock(mp.x, 5, mp.z, 'wool', mp.team);
-    stations.push({
-      id: `mode_${mp.mode}`,
-      x: mp.x + 0.5,
-      y: BASE_Y,
-      z: mp.z + 0.5,
-      title: mp.title,
-      subtitle: mp.subtitle,
-      accentHex: mp.accentHex,
-      action: { kind: 'mode', mode: mp.mode },
-      npcRole: 'shop',
-    });
-  }
 
-  // 10. Castle Hub Stations (Kits, Map Atlas, Online Play, Avatar, Ranked, Admin Console, Portal)
-  const extraStations: Array<{
+  const courtyardStations: Array<{
     id: string;
     tx: number;
     tz: number;
     padBlock: BlockKind;
+    padOwner?: TeamId;
     title: string;
     subtitle: string;
     accentHex: string;
@@ -1919,70 +2206,38 @@ export function buildLobbyMap(mapThemeId: MapThemeId = 'skyforge'): LobbyMapData
     npcRole: LobbyStationSpec['npcRole'];
   }> = [
     {
-      id: 'station_kits',
-      tx: 8,
-      tz: 12,
+      id: 'station_crates',
+      tx: 14,
+      tz: 20,
       padBlock: 'gold_block',
-      title: 'KITS & ARMORY',
-      subtitle: 'Unlock & Equip Kits',
+      title: 'LUCKY CRATES',
+      subtitle: 'Daily Chest & Cosmetic Crates',
       accentHex: '#facc15',
-      action: { kind: 'kits' },
-      npcRole: 'upgrades',
+      action: { kind: 'crates' },
+      npcRole: 'chest',
     },
     {
-      id: 'station_map_cycle',
-      tx: 22,
-      tz: 18,
-      padBlock: 'emerald_block',
-      title: 'MAP ATLAS',
-      subtitle: 'Cycle Arena Map Theme',
-      accentHex: '#34d399',
-      action: { kind: 'map_cycle' },
-      npcRole: 'shop',
+      id: 'station_codes',
+      tx: 20,
+      tz: 20,
+      padBlock: 'wool',
+      padOwner: 'red',
+      title: 'CODES & GIFTS',
+      subtitle: 'Redeem Owner Secret Codes',
+      accentHex: '#fb7185',
+      action: { kind: 'codes' },
+      npcRole: 'gift',
     },
     {
-      id: 'station_online',
-      tx: 26,
-      tz: 22,
-      padBlock: 'diamond_block',
-      title: 'ONLINE PLAY',
-      subtitle: 'Rooms & Quick Match',
-      accentHex: '#38bdf8',
-      action: { kind: 'online' },
-      npcRole: 'upgrades',
-    },
-    {
-      id: 'station_avatar',
-      tx: 8,
-      tz: 22,
-      padBlock: 'quartz',
-      title: 'AVATAR TAILOR',
-      subtitle: 'Skins, Capes & Style',
-      accentHex: '#f472b6',
-      action: { kind: 'avatar' },
-      npcRole: 'shop',
-    },
-    {
-      id: 'station_rank',
-      tx: 26,
-      tz: 12,
-      padBlock: 'gold_block',
-      title: 'RANKED HERALD',
-      subtitle: 'View Division & Ranked',
-      accentHex: '#fbbf24',
-      action: { kind: 'rank' },
-      npcRole: 'upgrades',
-    },
-    {
-      id: 'station_admin',
+      id: 'station_leaderboard',
       tx: 13,
-      tz: 23,
-      padBlock: 'gold_block',
-      title: 'ADMIN CONSOLE',
-      subtitle: 'Roles · Bans · Castle Build',
-      accentHex: '#f59e0b',
-      action: { kind: 'admin' },
-      npcRole: 'upgrades',
+      tz: 13,
+      padBlock: 'diamond_block',
+      title: 'LEADERBOARD',
+      subtitle: 'Top Bed Brawl Wins & Rank',
+      accentHex: '#38bdf8',
+      action: { kind: 'rank' },
+      npcRole: 'leaderboard',
     },
     {
       id: 'station_portal',
@@ -1990,15 +2245,15 @@ export function buildLobbyMap(mapThemeId: MapThemeId = 'skyforge'): LobbyMapData
       tz: 5,
       padBlock: 'emerald_block',
       title: 'PLAY PORTAL',
-      subtitle: 'Step Through to Start Match',
+      subtitle: 'Step Through to Choose Mode & Map',
       accentHex: '#a78bfa',
       action: { kind: 'portal' },
       npcRole: 'portal',
     },
   ];
 
-  for (const st of extraStations) {
-    setLobbyBlock(st.tx, 5, st.tz, st.padBlock);
+  for (const st of courtyardStations) {
+    setLobbyBlock(st.tx, 5, st.tz, st.padBlock, st.padOwner);
     stations.push({
       id: st.id,
       x: st.tx + 0.5,
